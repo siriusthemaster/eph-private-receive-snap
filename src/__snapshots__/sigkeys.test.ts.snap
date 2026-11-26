@@ -1,0 +1,3 @@
+// Jest Snapshot v1, https://goo.gl/fbAQLP
+
+exports[`key derivation properties (fast-check) golden vector (regression: changing the message or derivation would move every user) 1`] = `"0x03c6212bcd748711c9e8ad685f813952a2b7ac9febdd7f961bbd1680e9ea6f1bd5039d83c037665acf9cb3fbd398a08e608f972328892a67770c6bbe717331b78bf7"`;

@@ -1,0 +1,70 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.2.2]
+
+Fix for "Unlock closes and no signature request appears" in MetaMask Flask. Keys are unchanged from 0.2.1 (same account and PIN give the same receive address).
+
+### Fixed
+- Unlock no longer updates the home-page popup between its steps. MetaMask closes or replaces that popup when a dialog or signature request opens, and an update to a closed popup failed and stopped the unlock before the signature was requested. All popup updates are now best effort and can no longer abort an unlock.
+- Errors are no longer lost with the popup: the last unlock error (and, if MetaMask killed the request, the step where it stopped) is stored in encrypted state and shown on the next open of the home page. Wallet errors that are plain `{ code, message }` objects (for example "User rejected the request.") are shown instead of "Unknown error".
+- `endowment:rpc` and `endowment:page-home` now allow 180 seconds per request (`maxRequestTime`), so typing a PIN twice and signing twice cannot hit the 60 second default.
+
+### Changed
+- The Unlocking screen tells the user to reopen the MetaMask icon if no signature request is visible: a pending request waits there.
+- Documented dapp-page unlock (`wallet_invokeSnap` `getMetaAddress` from a normal web page), which opens MetaMask's own windows for the PIN and the signatures.
+
+### Added
+- Tests: stored and displayed unlock errors (PIN-free), provider error objects, UI-update failures cannot abort a flow.
+
+## [0.2.1]
+
+Security fix for pre-release testers. The unlock signature request no longer includes the user's PIN.
+
+### Security
+- The signed message is now a fixed domain-separated string (`unlock my private receive keys (v2)`, plus package domain and chain id 1). It contains no user secret.
+- Spend and view keys are derived inside the snap with scrypt over the PIN and the canonical signature material (`r || low-s`). A copied signature alone cannot open the keys.
+- The PIN is never written into dialogs after entry, never stored, never logged, and never returned over RPC.
+- Encrypted snap state stores only derived key material while unlocked (account, meta-address, spend/view). The signature is not kept. Lock still clears it.
+- State left over from 0.2.0 is treated as locked and the old signature field is dropped. Unlocking with 0.2.1 produces new keys and may show the "Different keys than last time" warning.
+
+### Changed
+- New receive address compared with 0.2.0 (new message and new KDF). This was pre-release testing only: no migration of 0.2.0 keys. Unlock again with the same account and PIN, then share the new address.
+- Unlock home page shows a waiting state while MetaMask asks for the account and for the two signatures, so the screen does not look frozen.
+- Unlock copy now states that the signed message does not contain the PIN.
+
+### Added
+- Tests that the signed message is exactly `keysMessage()` and never contains the PIN, including a fast-check property and a snaps-jest integration test.
+
+## [0.2.0]
+
+New npm package `eph-private-receive-snap` (the earlier package `eph-receive-privately-snap` 0.1.0 stays as it is for its existing users).
+
+### Changed
+- **Keys no longer come from `snap_getEntropy`.** They are derived from a `personal_sign` signature of a fixed message that includes a user-chosen PIN (at least 10 plain keyboard characters). This gives a new receive address compared with 0.1.0.
+- Home page starts locked; Unlock asks for an account, the PIN twice, and the same signature twice.
+- Withdrawals and scans refuse to run while locked.
+
+### Added
+- Determinism check (two identical signatures required), signer check (`ecrecover` must equal the shared account), 65-byte EOA signatures only, low-s canonicalisation.
+- Warning when an unlock produces different keys than the last unlock on this device (typo protection).
+- Account shown on the home page; Lock button.
+- Tests: fast-check property tests for key derivation, viem cross-check of the key message and signatures, rewritten snaps-jest integration tests for the new flow, bundle verification script.
+
+### Removed
+- `snap_getEntropy` permission.
+
+## [0.1.0] (package `eph-receive-privately-snap`)
+
+### Added
+- Initial release: ERC-5564 (scheme 1) private receive address, pay links, payment scanning through the canonical Announcer, and withdrawals of ETH and ERC-20 tokens from one-time addresses.
+
+[Unreleased]: https://github.com/siriusthemaster/eph-private-receive-snap/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/siriusthemaster/eph-private-receive-snap/releases/tag/v0.2.2
+[0.2.1]: https://github.com/siriusthemaster/eph-private-receive-snap/releases/tag/v0.2.1
+[0.2.0]: https://github.com/siriusthemaster/eph-private-receive-snap/releases/tag/v0.2.0
+[0.1.0]: https://github.com/siriusthemaster/eph-receive-privately-snap/releases/tag/v0.1.0
