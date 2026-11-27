@@ -39,7 +39,7 @@ Use `npm:eph-private-receive-snap` as `snapId` for the published snap. The same 
 | Permission | Why |
 |---|---|
 | `endowment:rpc` (dapps only) | Dapps can ask for your public receive address or a pay link, each behind a confirmation. |
-| `endowment:ethereum-provider` | Read chain data, ask you to pick an account and sign the key message, broadcast withdrawals you confirmed. |
+| `endowment:ethereum-provider` | Read chain data, ask you to pick an account and sign the key message, broadcast withdrawals you confirmed. Switches only this snap's network (Ethereum, Robinhood Chain, Arbitrum One, Base) with `wallet_switchEthereumChain`; Robinhood Chain must already be added in MetaMask. |
 | `endowment:page-home` | The snap's home page (receive address, pay links, payments, withdrawals, Lock). |
 | `endowment:lifecycle-hooks` | A short welcome note after install. |
 | `snap_dialog` | Confirmations and the PIN prompt. |

@@ -17,7 +17,7 @@ Trust: MetaMask (snap isolation, encrypted state, signing UI), the user's accoun
 | T10 | Message injection via PIN (newlines) / PIN shown in the signed message | The signed message is a fixed string and takes no user input; control characters are still refused | sigkeys.test "never includes the PIN"; index.test "signed message is a fixed string"; index.test "line break" |
 | T11 | Withdrawal while locked / after Lock | `loadKeys()` only, no implicit unlock; Locked screen | withdraw.test "after Lock ... nothing is sent" |
 | T12 | Withdrawal to payer or own one-time address (privacy) | Hard block (H2/H3), warnings for reuse and fresh funds | withdraw.test safety checks |
-| T13 | Wrong chain replay | chainId must be 1, signed into tx | withdraw code + viem cross-check |
+| T13 | Wrong chain replay | chainId of the payment's chain (1, 4663, 42161, 8453) signed into tx; provider must report that chain id before signing | withdraw code + multichain tests + viem cross-check |
 | T14 | Key derived for the wrong one-time address | Derived key's address must equal the found address before signing | withdraw.test round-trips; sigkeys round-trip property |
 | T15 | Key material in memory | One-time key wiped after signing; spend/view keys recomputed from state per call | code review (index.tsx `sendWithdrawal`) |
 | T16 | Supply chain | Runtime deps: @noble/curves, @noble/hashes, @metamask/snaps-sdk; `npm audit --omit=dev` 0; bundle has no network access (`fetch`), no key-management APIs | `npm run verify:bundle`, npm audit |

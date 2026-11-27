@@ -45,23 +45,31 @@ import { MIN_PIN, deriveWithChecks, keysFromStored, pinProblem, storedKeyMateria
 import {
   ERC20_DECIMALS,
   ETH_TRANSFER_GAS,
-  KNOWN_TOKENS,
+  L1_FEE_FALLBACK,
+  OP_GAS_ORACLE,
   TOKEN_TRANSFER_GAS_FALLBACK,
   encodeBalanceOf,
+  encodeL1FeeUpperBound,
+  feeCaps,
   formatUnits,
+  gasFromEstimate,
   isAddress,
-  pickGasPrice,
+  l1Reserve,
   planEth,
   planToken,
   safetyChecks,
 } from './withdraw';
 import type { Check } from './withdraw';
+import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, chainByKey, chainOf, isRangeError, isRateLimit, startBlock, txUrl } from './chains';
+import type { ChainCfg } from './chains';
 
-export const INITIAL_LOOKBACK = 50_000; // blocks scanned on first run (about 7 days on Ethereum)
+export const INITIAL_LOOKBACK = 50_000; // Ethereum: blocks scanned on first run (about 7 days). Other chains: see chains.ts
 export const CHUNK = 5_000;
-export const MAX_CHUNKS_PER_SCAN = 20;
+export const MAX_CHUNKS_PER_SCAN = 20; // per chain and per Scan press
 
 type Found = {
+  /** chain the Announcement was read on. Missing on entries from 0.2.x = Ethereum (1). */
+  chainId?: number;
   stealthAddress: string;
   ephemeralPublicKey: string;
   token: string | null;
@@ -78,11 +86,28 @@ type Pending = {
   index: number;
   to?: string;
   asset?: string;
-  review?: { kind: 'eth' | 'token'; txTo: string; value: string; data: string; gasLimit: string; gasPrice: string; fee: string; amountText: string; checks: Check[] };
+  review?: {
+    kind: 'eth' | 'token';
+    chainId: number;
+    txTo: string;
+    value: string;
+    data: string;
+    gasLimit: string;
+    /** maxFeePerGas */
+    gasPrice: string;
+    maxPriorityFeePerGas: string;
+    /** total max fee incl. the OP-stack L1 data fee reserve */
+    fee: string;
+    l1Fee?: string;
+    amountText: string;
+    checks: Check[];
+  };
 };
 type SigKeys = { version: 2; account: string; meta: string; pSpend: string; pView: string };
 type UnlockTrace = { step: 'account' | 'pin' | 'sign' | 'derive'; at: number };
-type State = { sigKeys?: SigKeys | null; unlockNote?: string | null; unlockTrace?: UnlockTrace | null; lastMeta?: string; lastBlock: number | null; found: Found[]; link?: string; destinations?: string[]; pending?: Pending | null };
+type ChainScan = { lastBlock: number | null; span?: number };
+/** lastBlock is the Ethereum cursor (kept in sync with scans['1'] so a 0.2.x downgrade does not rescan). scans holds one cursor per chain id. */
+type State = { sigKeys?: SigKeys | null; unlockNote?: string | null; unlockTrace?: UnlockTrace | null; lastMeta?: string; lastBlock: number | null; scans?: Record<string, ChainScan>; found: Found[]; link?: string; linkChain?: string; scanChain?: string; destinations?: string[]; pending?: Pending | null };
 
 export class LockedError extends Error {
   constructor() {
@@ -170,6 +195,7 @@ async function unlock() {
     if (!ok) throw new UserRejectedRequestError();
     st.found = [];
     st.lastBlock = null;
+    st.scans = {};
     st.link = undefined;
     st.pending = null;
   }
@@ -240,44 +266,123 @@ export function formatEth(wei: string | bigint) {
   return `${whole}${frac ? `.${frac}` : ''} ETH`;
 }
 
-/** Scan new ERC-5564 announcements, keep the ones that are ours, refresh balances. */
-export async function scan() {
-  const keys = await loadKeys();
-  if (!keys) throw new LockedError();
-  const state = await getState();
+export class ChainUnavailableError extends Error {}
+
+/**
+ * Point this snap's provider at chain c and prove it with eth_chainId. wallet_switchEthereumChain only changes the snap's own network
+ * (no prompt, no change for the user's dapps). wallet_addEthereumChain is not available to snaps, so a network the user has not
+ * added to MetaMask (often Robinhood Chain) gives a clear message instead.
+ */
+export async function useChain(c: ChainCfg) {
+  const current = await bestEffort(async () => BigInt(await rpc('eth_chainId')), null as bigint | null);
+  if (current === BigInt(c.id)) return;
+  try {
+    await rpc('wallet_switchEthereumChain', [{ chainId: c.hex }]);
+  } catch (e) {
+    const err = e as { code?: number; message?: string };
+    if (err?.code === 4902 || /unrecognized|not been added|not added|unknown chain|4902/iu.test(String(err?.message ?? ''))) {
+      throw new ChainUnavailableError(`${c.name} is not in your MetaMask networks. Add it (chain id ${c.id}) in MetaMask settings, then scan again.`);
+    }
+    throw new ChainUnavailableError(`MetaMask did not switch to ${c.name}.`);
+  }
+  const now = BigInt(await rpc('eth_chainId'));
+  if (now !== BigInt(c.id)) throw new ChainUnavailableError(`MetaMask is not on ${c.name}. Nothing was read or sent.`);
+}
+
+function scanCursor(state: State, c: ChainCfg): ChainScan {
+  state.scans = state.scans ?? {};
+  if (!state.scans['1']) state.scans['1'] = { lastBlock: state.lastBlock ?? null }; // migrate the 0.2.x single cursor (it was Ethereum)
+  const k = String(c.id);
+  state.scans[k] = state.scans[k] ?? { lastBlock: null };
+  return state.scans[k] as ChainScan;
+}
+
+const sameFound = (a: Found, chainId: number, addr: string) => (a.chainId ?? 1) === chainId && a.stealthAddress.toLowerCase() === addr.toLowerCase();
+
+export type ChainScanResult = { chain: string; checked: number; upToBlock: number | null; head: number | null; done: boolean; error?: string };
+
+/** Scan one chain from its own cursor. Progress is saved after every page, so a rate limit or a closed popup resumes where it stopped. */
+async function scanChain(keys: NonNullable<Awaited<ReturnType<typeof loadKeys>>>, c: ChainCfg): Promise<ChainScanResult> {
+  await useChain(c);
   const head = parseInt(await rpc('eth_blockNumber'), 16);
-  let from = state.lastBlock === null ? Math.max(0, head - INITIAL_LOOKBACK) : state.lastBlock + 1;
+  const state = await getState();
+  const cur = scanCursor(state, c);
+  let from = cur.lastBlock === null ? startBlock(c, head) : cur.lastBlock + 1;
+  let span = Math.max(MIN_LOG_RANGE, Math.min(cur.span ?? c.logRange, c.logRange));
   let chunks = 0;
   let checked = 0;
+  let error: string | undefined;
   while (from <= head && chunks < MAX_CHUNKS_PER_SCAN) {
-    const to = Math.min(head, from + CHUNK - 1);
-    const logs: any[] = await rpc('eth_getLogs', [
-      { address: ANNOUNCER, topics: [ANNOUNCEMENT_TOPIC, SCHEME_TOPIC], fromBlock: `0x${from.toString(16)}`, toBlock: `0x${to.toString(16)}` },
-    ]);
+    const to = Math.min(head, from + span - 1);
+    let logs: any[];
+    try {
+      logs = await rpc('eth_getLogs', [
+        { address: ANNOUNCER, topics: [ANNOUNCEMENT_TOPIC, SCHEME_TOPIC], fromBlock: `0x${from.toString(16)}`, toBlock: `0x${to.toString(16)}` },
+      ]);
+    } catch (e) {
+      if (isRangeError(e) && span > MIN_LOG_RANGE) {
+        span = Math.max(MIN_LOG_RANGE, Math.floor(span / 2));
+        cur.span = span;
+        continue;
+      }
+      error = isRateLimit(e) ? `${c.name} RPC is rate limiting. Progress is kept, press Scan again in a minute.` : `${c.name}: ${safeMessage(e)}`;
+      break;
+    }
     for (const log of logs ?? []) {
       const a = decodeAnnouncementLog(log);
       if (!a) continue;
       checked += 1;
       const mine = checkAnnouncement(keys, a.ephemeralPublicKey, a.viewTag, a.stealthAddress);
-      if (mine && !state.found.some((f) => f.stealthAddress.toLowerCase() === mine.toLowerCase())) {
-        state.found.push({ stealthAddress: mine, ephemeralPublicKey: a.ephemeralPublicKey, token: a.token, blockNumber: a.blockNumber, txHash: a.txHash, caller: a.caller });
+      if (mine && !state.found.some((f) => sameFound(f, c.id, mine))) {
+        state.found.push({ chainId: c.id, stealthAddress: mine, ephemeralPublicKey: a.ephemeralPublicKey, token: a.token, blockNumber: a.blockNumber, txHash: a.txHash, caller: a.caller });
       }
     }
-    state.lastBlock = to;
+    cur.lastBlock = to;
+    if (c.id === 1) state.lastBlock = to;
     from = to + 1;
     chunks += 1;
+    await setState(state);
+    if (c.pauseMs && from <= head && chunks < MAX_CHUNKS_PER_SCAN) await new Promise((r) => setTimeout(r, c.pauseMs));
   }
-  for (const f of state.found) await refreshBalances(f);
+  for (const f of state.found) if (chainOf(f).id === c.id) await refreshBalances(f);
   await setState(state);
-  return { checked, found: state.found.length, upToBlock: state.lastBlock, head, done: (state.lastBlock ?? 0) >= head };
+  return { chain: c.name, checked, upToBlock: cur.lastBlock, head, done: (cur.lastBlock ?? -1) >= head, error };
 }
 
+/** Scan new ERC-5564 announcements on the chosen chains (default all four), keep the ones that are ours, refresh balances. */
+export async function scan(only?: string) {
+  const keys = await loadKeys();
+  if (!keys) throw new LockedError();
+  const one = only && only !== 'all' ? chainByKey(only) : undefined;
+  const targets = one ? [one] : [...CHAINS];
+  const results: ChainScanResult[] = [];
+  for (const c of targets) {
+    try {
+      results.push(await scanChain(keys, c));
+    } catch (e) {
+      if (e instanceof LockedError) throw e;
+      results.push({ chain: c.name, checked: 0, upToBlock: null, head: null, done: false, error: e instanceof ChainUnavailableError ? e.message : `${c.name}: ${safeMessage(e)}` });
+    }
+  }
+  const state = await getState();
+  const checked = results.reduce((n, r) => n + r.checked, 0);
+  return { checked, found: state.found.length, results, done: results.every((r) => r.done) };
+}
+
+export function scanNote(r: Awaited<ReturnType<typeof scan>>) {
+  return r.results
+    .map((x) => (x.error ? x.error : `${x.chain}: checked ${x.checked} announcements up to block ${x.upToBlock}.${x.done ? '' : ' More blocks left, press Scan again.'}`))
+    .join(' ');
+}
+
+/** Balances of one found address. The caller must have switched to the payment's chain (useChain). */
 async function refreshBalances(f: Found) {
+  const c = chainOf(f);
   f.balanceWei = await bestEffort(async () => BigInt(await rpc('eth_getBalance', [f.stealthAddress, 'latest'])).toString(), f.balanceWei);
   if (f.token) {
     const token = f.token;
     f.tokenBalance = await bestEffort(async () => BigInt(await rpc('eth_call', [{ to: token, data: encodeBalanceOf(f.stealthAddress) }, 'latest'])).toString(), f.tokenBalance);
-    const known = KNOWN_TOKENS[token.toLowerCase()];
+    const known = c.knownTokens[token.toLowerCase()];
     if (known) {
       f.tokenDecimals = known.decimals;
       f.tokenSymbol = known.symbol;
@@ -304,6 +409,9 @@ function withdrawUi(f: Found, p: Pending, msg?: string) {
   return (
     <Box>
       <Heading>Withdraw</Heading>
+      <Row label="Network">
+        <Text>{chainOf(f).name}</Text>
+      </Row>
       <Row label="From one-time address">
         <Address address={f.stealthAddress as `0x${string}`} />
       </Row>
@@ -331,6 +439,9 @@ function reviewUi(f: Found, p: Pending) {
   return (
     <Box>
       <Heading>Review withdrawal</Heading>
+      <Row label="Network">
+        <Text>{`${chainOf(f).name} (chain id ${r.chainId ?? 1})`}</Text>
+      </Row>
       <Row label="From">
         <Address address={f.stealthAddress as `0x${string}`} />
       </Row>
@@ -343,6 +454,11 @@ function reviewUi(f: Found, p: Pending) {
       <Row label="Network fee (max)">
         <Text>{formatEth(r.fee)}</Text>
       </Row>
+      {r.l1Fee ? (
+        <Row label="Includes L1 data fee reserve">
+          <Text>{formatEth(r.l1Fee)}</Text>
+        </Row>
+      ) : null}
       {r.checks.map((c) => (
         <Banner title={c.level === 'block' ? `Blocked (${c.code})` : `Check (${c.code})`} severity={c.level === 'block' ? 'danger' : 'warning'}>
           <Text>{c.text}</Text>
@@ -358,25 +474,37 @@ function sentUi(f: Found, hash: string) {
   return (
     <Box>
       <Heading>Sent</Heading>
-      <Text>Withdrawal submitted from {f.stealthAddress.slice(0, 8)}...</Text>
+      <Text>{`Withdrawal submitted on ${chainOf(f).name} from ${f.stealthAddress.slice(0, 8)}...`}</Text>
       <Copyable value={hash} />
-      <Link href={`https://etherscan.io/tx/${hash}`}>View on Etherscan</Link>
+      <Link href={txUrl(chainOf(f), hash)}>{`View on ${chainOf(f).explorerName}`}</Link>
       <Button name="wd-back">Back</Button>
     </Box>
   );
 }
 
-async function gasPriceNow() {
+/** Fee caps for the payment's chain (caller has switched to it). */
+async function feesNow(c: ChainCfg) {
   const block = await rpc('eth_getBlockByNumber', ['latest', false]);
-  const prio = await bestEffort(async () => BigInt(await rpc('eth_maxPriorityFeePerGas')), 10n ** 9n); // fallback 1 gwei
-  return { gasPrice: pickGasPrice(BigInt(block?.baseFeePerGas ?? '0x0'), prio), now: Number(BigInt(block?.timestamp ?? '0x0')) };
+  const baseFee = BigInt(block?.baseFeePerGas ?? (await bestEffort(() => rpc('eth_gasPrice'), '0x0')));
+  const prio = c.fee === 'arbitrum' ? 0n : await bestEffort(async () => BigInt(await rpc('eth_maxPriorityFeePerGas')), 10n ** 9n); // fallback 1 gwei
+  return { ...feeCaps(c.fee, baseFee, prio), now: Number(BigInt(block?.timestamp ?? '0x0')) };
+}
+
+/** OP-stack only: reserve for the L1 data fee, which is charged on top of gasLimit * gasPrice. Upper bound from the GasPriceOracle. */
+async function l1FeeReserve(c: ChainCfg, data: string) {
+  if (c.fee !== 'op') return 0n;
+  const size = 120 + Math.ceil(String(data).replace(/^0x/u, '').length / 2); // unsigned type-2 tx: fixed fields <= ~120 bytes + calldata
+  const bound = await bestEffort(async () => BigInt(await rpc('eth_call', [{ to: OP_GAS_ORACLE, data: encodeL1FeeUpperBound(size) }, 'latest'])), L1_FEE_FALLBACK);
+  return l1Reserve(bound);
 }
 
 async function buildReview(state: State, f: Found, p: Pending): Promise<string | null> {
   const to = String(p.to ?? '').trim();
   if (!isAddress(to)) return 'Enter a valid 0x address.';
+  const c = chainOf(f);
+  await useChain(c);
   await refreshBalances(f);
-  const { gasPrice, now } = await gasPriceNow();
+  const { maxFeePerGas: gasPrice, maxPriorityFeePerGas, now } = await feesNow(c);
   const payer: string | null = f.caller ?? null;
   const payerTx: string | null = await bestEffort(async () => (await rpc('eth_getTransactionByHash', [f.txHash]))?.from ?? null, null);
   const receivedSecondsAgo: number | null = await bestEffort(async () => {
@@ -390,43 +518,56 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
     pastDestinations: state.destinations ?? [],
     receivedSecondsAgo,
   });
-  if (payerTx && payerTx.toLowerCase() === to.toLowerCase() && !checks.some((c) => c.code === 'H2')) {
+  if (payerTx && payerTx.toLowerCase() === to.toLowerCase() && !checks.some((ch) => ch.code === 'H2')) {
     checks.unshift({ level: 'block', code: 'H2', text: 'This is the wallet that sent the payment. Sending back links the payment to you.' });
   }
   const eth = BigInt(f.balanceWei ?? '0');
+  const common = { chainId: c.id, gasPrice: gasPrice.toString(), maxPriorityFeePerGas: maxPriorityFeePerGas.toString(), checks };
   if ((p.asset ?? 'eth') === 'token' && f.token) {
     const bal = BigInt(f.tokenBalance ?? '0');
     const token = f.token;
-    const gasLimit = await bestEffort(
-      async () => (BigInt(await rpc('eth_estimateGas', [{ from: f.stealthAddress, to: token, data: `0xa9059cbb${to.slice(2).toLowerCase().padStart(64, '0')}${bal.toString(16).padStart(64, '0')}` }])) * 6n) / 5n,
-      TOKEN_TRANSFER_GAS_FALLBACK,
-    );
-    const plan = planToken(f.token, to, bal, eth, gasPrice, gasLimit);
+    const data = `0xa9059cbb${to.slice(2).toLowerCase().padStart(64, '0')}${bal.toString(16).padStart(64, '0')}`;
+    const est = await bestEffort(async () => BigInt(await rpc('eth_estimateGas', [{ from: f.stealthAddress, to: token, data }])), null as bigint | null);
+    // Arbitrum chains price L1 data in gas units, so a fixed fallback can be too low there: require a real estimate.
+    if (est === null && c.fee === 'arbitrum') return `Could not estimate the ${c.name} network fee. Nothing was sent, try again.`;
+    const gasLimit = est === null ? TOKEN_TRANSFER_GAS_FALLBACK : (est * 6n) / 5n;
+    const l1 = await l1FeeReserve(c, data);
+    const plan = planToken(f.token, to, bal, eth, gasPrice, gasLimit, l1);
     if (!plan.ok) return plan.needWei ? `${plan.reason} Needed: ${formatEth(plan.needWei)}.` : plan.reason;
     if (plan.kind !== 'token') return 'Unexpected plan.';
-    p.review = { kind: 'token', txTo: plan.txTo, value: '0', data: plan.data, gasLimit: plan.gasLimit.toString(), gasPrice: gasPrice.toString(), fee: plan.fee.toString(), amountText: `${formatUnits(bal, f.tokenDecimals ?? 18)} ${f.tokenSymbol ?? 'tokens'}`, checks };
+    p.review = { ...common, kind: 'token', txTo: plan.txTo, value: '0', data: plan.data, gasLimit: plan.gasLimit.toString(), fee: plan.fee.toString(), l1Fee: l1 ? l1.toString() : undefined, amountText: `${formatUnits(bal, f.tokenDecimals ?? 18)} ${f.tokenSymbol ?? 'tokens'}` };
     return null;
   }
-  const gasLimit = await bestEffort(async () => {
-    const code = await rpc('eth_getCode', [to, 'latest']);
-    if (!code || code === '0x') return ETH_TRANSFER_GAS; // plain address
-    return (BigInt(await rpc('eth_estimateGas', [{ from: f.stealthAddress, to, value: '0x1' }])) * 6n) / 5n;
-  }, ETH_TRANSFER_GAS);
-  const plan = planEth(eth, gasPrice, gasLimit);
+  let gasLimit: bigint | null;
+  if (c.fee === 'arbitrum') {
+    // 21000 is not enough on Arbitrum chains (the L1 part is in gas units): always estimate.
+    gasLimit = await bestEffort(async () => gasFromEstimate(BigInt(await rpc('eth_estimateGas', [{ from: f.stealthAddress, to, value: '0x1' }]))), null as bigint | null);
+    if (gasLimit === null) return `Could not estimate the ${c.name} network fee. Nothing was sent, try again.`;
+  } else {
+    gasLimit = await bestEffort(async () => {
+      const code = await rpc('eth_getCode', [to, 'latest']);
+      if (!code || code === '0x') return ETH_TRANSFER_GAS; // plain address
+      return (BigInt(await rpc('eth_estimateGas', [{ from: f.stealthAddress, to, value: '0x1' }])) * 6n) / 5n;
+    }, ETH_TRANSFER_GAS);
+  }
+  const l1 = await l1FeeReserve(c, '0x');
+  const plan = planEth(eth, gasPrice, gasLimit, l1);
   if (!plan.ok) return plan.needWei ? `${plan.reason} Needed: ${formatEth(plan.needWei)} more.` : plan.reason;
   if (plan.kind !== 'eth') return 'Unexpected plan.';
-  p.review = { kind: 'eth', txTo: to, value: plan.value.toString(), data: '0x', gasLimit: plan.gasLimit.toString(), gasPrice: gasPrice.toString(), fee: plan.fee.toString(), amountText: formatEth(plan.value), checks };
+  p.review = { ...common, kind: 'eth', txTo: to, value: plan.value.toString(), data: '0x', gasLimit: plan.gasLimit.toString(), fee: plan.fee.toString(), l1Fee: l1 ? l1.toString() : undefined, amountText: formatEth(plan.value) };
   return null;
 }
 
-/** Derive the one-time key, check it controls the address, sign and broadcast. The key never leaves this function. */
+/** Derive the one-time key, check it controls the address, sign for the payment's own chain and broadcast. The key never leaves this function. */
 async function sendWithdrawal(f: Found, p: Pending) {
   const r = p.review!;
-  if (r.checks.some((c) => c.level === 'block')) throw new Error('Blocked by a safety check.');
+  if (r.checks.some((ch) => ch.level === 'block')) throw new Error('Blocked by a safety check.');
+  const c = chainOf(f);
+  if ((r.chainId ?? 1) !== c.id) throw new Error('This review was made for another network. Press Change and review again. Nothing was sent.');
+  await useChain(c);
   const chainId = BigInt(await rpc('eth_chainId'));
-  if (chainId !== 1n) throw new Error('Switch MetaMask to Ethereum mainnet.');
+  if (chainId !== BigInt(c.id)) throw new Error(`MetaMask is not on ${c.name}. Nothing was sent.`);
   const nonce = BigInt(await rpc('eth_getTransactionCount', [f.stealthAddress, 'pending']));
-  const gasPrice = BigInt(r.gasPrice);
   const keys = await loadKeys();
   if (!keys) throw new LockedError();
   const priv = stealthPrivateKey(keys, f.ephemeralPublicKey);
@@ -434,7 +575,10 @@ async function sendWithdrawal(f: Found, p: Pending) {
   try {
     const addr = pointToAddress(secp256k1.ProjectivePoint.fromHex(secp256k1.getPublicKey(priv, false)));
     if (addr.toLowerCase() !== f.stealthAddress.toLowerCase()) throw new Error('Key check failed, nothing was sent.');
-    raw = signTx1559({ chainId, nonce, maxPriorityFeePerGas: gasPrice, maxFeePerGas: gasPrice, gasLimit: BigInt(r.gasLimit), to: r.txTo, value: BigInt(r.value), data: r.data }, priv);
+    raw = signTx1559(
+      { chainId: BigInt(c.id), nonce, maxPriorityFeePerGas: BigInt(r.maxPriorityFeePerGas ?? r.gasPrice), maxFeePerGas: BigInt(r.gasPrice), gasLimit: BigInt(r.gasLimit), to: r.txTo, value: BigInt(r.value), data: r.data },
+      priv,
+    );
   } finally {
     priv.fill(0);
   }
@@ -490,6 +634,13 @@ function homeUi(meta: string, state: State, note?: string) {
         <Copyable value={metaUri(meta)} />
       </Section>
       <Form name="link-form">
+        <Field label="Network the payer uses">
+          <Dropdown name="chain" value={state.linkChain ?? 'eth'}>
+            {CHAINS.map((c) => (
+              <Option value={c.key}>{c.name}</Option>
+            ))}
+          </Dropdown>
+        </Field>
         <Field label="Amount in ETH (optional)">
           <Input name="amount" placeholder="0.05" />
         </Field>
@@ -505,7 +656,17 @@ function homeUi(meta: string, state: State, note?: string) {
         </Section>
       ) : null}
       <Divider />
-      <Button name="scan">Scan for payments</Button>
+      <Button name="scan">Scan all networks</Button>
+      <Form name="scan-form">
+        <Field label="Or scan one network">
+          <Dropdown name="scanChain" value={state.scanChain ?? 'eth'}>
+            {CHAINS.map((c) => (
+              <Option value={c.key}>{c.name}</Option>
+            ))}
+          </Dropdown>
+        </Field>
+        <Button type="submit" name="scan-one">Scan this network</Button>
+      </Form>
       {note ? <Text>{note}</Text> : null}
       {state.found.length === 0 ? (
         <Text>No payments found yet.</Text>
@@ -513,7 +674,7 @@ function homeUi(meta: string, state: State, note?: string) {
         <Box>
           {state.found.map((f, i) => (
             <Box>
-              <Row label={rowLabel(f)}>
+              <Row label={`${chainOf(f).name}: ${rowLabel(f)}`}>
                 <Address address={f.stealthAddress as `0x${string}`} />
               </Row>
               <Button name={`wd-${i}`}>Withdraw</Button>
@@ -570,7 +731,10 @@ export const onUserInput: OnUserInputHandler = async ({ id, event }) => {
       const f = state.found[index];
       if (!f) return;
       state.pending = { index };
-      await refreshBalances(f);
+      await bestEffort(async () => {
+        await useChain(chainOf(f));
+        await refreshBalances(f);
+      }, undefined);
       await setState(state);
       await show(withdrawUi(f, state.pending));
       return;
@@ -620,11 +784,18 @@ export const onUserInput: OnUserInputHandler = async ({ id, event }) => {
     await show(err ? withdrawUi(f, p, err) : reviewUi(f, p));
     return;
   }
-  if (event.type === UserInputEventType.ButtonClickEvent && event.name === 'scan') {
+  const scanOne = event.type === UserInputEventType.FormSubmitEvent && event.name === 'scan-form';
+  if ((event.type === UserInputEventType.ButtonClickEvent && event.name === 'scan') || scanOne) {
     let note: string;
     try {
-      const r = await scan();
-      note = `Checked ${r.checked} announcements up to block ${r.upToBlock}.${r.done ? '' : ' More blocks left, press Scan again.'}`;
+      const only = scanOne ? (chainByKey(((event as { value?: Record<string, unknown> }).value ?? {}).scanChain) ?? DEFAULT_CHAIN).key : 'all';
+      if (scanOne) {
+        const st = await getState();
+        st.scanChain = only; // keep the dropdown on this network after the screen refreshes
+        await setState(st);
+      }
+      const r = await scan(only);
+      note = scanNote(r);
     } catch (e) {
       note = `Scan failed: ${(e as Error).message}`;
     }
@@ -632,14 +803,16 @@ export const onUserInput: OnUserInputHandler = async ({ id, event }) => {
     return;
   }
   if (event.type === UserInputEventType.FormSubmitEvent && event.name === 'link-form') {
-    const v = (event.value ?? {}) as { amount?: string; note?: string };
+    const v = (event.value ?? {}) as { amount?: string; note?: string; chain?: string };
     const amount = String(v.amount ?? '').trim();
     const state = await getState();
+    const chain = (chainByKey(v.chain) ?? DEFAULT_CHAIN).key;
     let note: string | undefined;
     if (amount && !/^\d{1,6}(\.\d{1,18})?$/u.test(amount)) {
       note = 'Amount must be a number like 0.05';
     } else {
-      state.link = payLink(keys.meta, { amount: amount || undefined, note: String(v.note ?? '').trim() || undefined });
+      state.linkChain = chain;
+      state.link = payLink(keys.meta, { amount: amount || undefined, note: String(v.note ?? '').trim() || undefined, chain });
       await setState(state);
     }
     await snap.request({ method: 'snap_updateInterface', params: { id, ui: homeUi(keys.meta, state, note) } });
@@ -686,10 +859,11 @@ export const onRpcRequest: OnRpcRequestHandler = async ({ origin, request }) => 
         const out: Json = { schemeId: 1, metaAddress: metaUri(keys.meta) };
         return out;
       }
-      const p = (request.params ?? {}) as { amount?: string; note?: string };
+      const p = (request.params ?? {}) as { amount?: string; note?: string; chain?: string };
       const amount = p.amount && /^\d{1,6}(\.\d{1,18})?$/u.test(String(p.amount)) ? String(p.amount) : undefined;
       const note = p.note ? String(p.note).slice(0, 140) : undefined;
-      const out: Json = { schemeId: 1, metaAddress: metaUri(keys.meta), link: payLink(keys.meta, { amount, note }) };
+      const chain = chainByKey(p.chain)?.key; // unknown or missing -> Ethereum link, as on eph.money /r
+      const out: Json = { schemeId: 1, metaAddress: metaUri(keys.meta), link: payLink(keys.meta, { amount, note, chain }) };
       return out;
     }
     default:

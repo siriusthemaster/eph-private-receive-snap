@@ -10,7 +10,7 @@ const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
 for (const bad of ['snap_getEntropy', 'snap_getBip32Entropy', 'snap_getBip32PublicKey', 'snap_getBip44Entropy', 'snap_manageAccounts', 'snap_getClientStatus', 'endowment:keyring', 'endowment:network-access', 'eth_sendTransaction', 'fetch(']) {
   if (bundle.includes(bad)) fail.push(`bundle contains ${bad}`);
 }
-const src = ['src/index.tsx', 'src/sigkeys.ts', 'src/stealth.ts', 'src/tx.ts', 'src/withdraw.ts'].map((f) => [f, readFileSync(f, 'utf8')]);
+const src = ['src/index.tsx', 'src/sigkeys.ts', 'src/stealth.ts', 'src/tx.ts', 'src/withdraw.ts', 'src/chains.ts'].map((f) => [f, readFileSync(f, 'utf8')]);
 for (const [f, s] of src) {
   if (/console\./u.test(s)) fail.push(`${f} has console.*`);
   if (/TODO|FIXME|XXX/u.test(s)) fail.push(`${f} has a to-do comment`);

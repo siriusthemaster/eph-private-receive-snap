@@ -8,7 +8,7 @@
 - Only derived key material (and the public account and meta-address) is stored, in MetaMask's encrypted snap state, and only while unlocked. The PIN is never stored. The signature is not stored. Lock clears the key material.
 - A one-time key is derived only when the user confirms a withdrawal on the review screen, checked against the one-time address, used to sign that single transaction, and wiped.
 - Dapps can only call `getMetaAddress` and `getPayLink`, each behind a user confirmation. No dapp can read keys, the signature, the PIN, found payments or start a withdrawal.
-- Withdrawals are signed for Ethereum mainnet (chain id 1) only and sent with `eth_sendRawTransaction` through MetaMask's provider.
+- Withdrawals are signed for the chain the payment was found on (Ethereum 1, Robinhood Chain 4663, Arbitrum One 42161, Base 8453) and sent with `eth_sendRawTransaction` through MetaMask's provider. Before signing, the snap switches its own network and refuses unless `eth_chainId` equals the payment's chain.
 
 ## Known limits
 - Losing the PIN means losing access to payments received through this snap.

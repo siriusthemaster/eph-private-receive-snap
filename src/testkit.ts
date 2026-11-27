@@ -68,3 +68,23 @@ export async function shareAndUnlock(snap: MockableSnap, pin = TEST_PIN): Promis
 export function keysFromSeed(seedHex: string): Keys {
   return keysFromSignatureAndPin(signPersonal(hexToBytes(seedHex.replace(/^0x/u, '')), keysMessage()), TEST_PIN);
 }
+
+/**
+ * Track the snap's network like MetaMask does for snaps: wallet_switchEthereumChain changes it (or fails with 4902 for a network
+ * the user has not added), eth_chainId reports it. Register before the chain mocks so it answers first.
+ */
+export function trackChain(snap: MockableSnap, opts: { start?: string; known?: string[]; ignoreSwitch?: boolean } = {}) {
+  const t = { current: opts.start ?? '0x1', switches: [] as string[] };
+  snap.mockJsonRpc((req: { method: string; params?: unknown }) => {
+    if (req.method === 'eth_chainId') return t.current;
+    if (req.method === 'wallet_switchEthereumChain') {
+      const id = String((req.params as { chainId: string }[] | undefined)?.[0]?.chainId);
+      t.switches.push(id);
+      if (opts.known && !opts.known.includes(id)) throw Object.assign(new Error('Unrecognized chain ID. Try adding the chain using wallet_addEthereumChain first.'), { code: 4902 });
+      if (!opts.ignoreSwitch) t.current = id;
+      return null;
+    }
+    return undefined;
+  });
+  return t;
+}

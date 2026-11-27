@@ -4,7 +4,7 @@ import { bytesToHex } from '@noble/hashes/utils';
 
 import { keysFromSignatureAndPin, keysMessage } from './sigkeys';
 import { ANNOUNCEMENT_TOPIC, encodeAnnouncementData, generateStealthAddress } from './stealth';
-import { TEST_PIN, TEST_PRIV, addressOf, answerPins, keysFromSeed, mockWallet, shareAndUnlock, signPersonal } from './testkit';
+import { TEST_PIN, TEST_PRIV, addressOf, answerPins, keysFromSeed, mockWallet, shareAndUnlock, signPersonal, trackChain } from './testkit';
 
 const text = (x: unknown) => JSON.stringify(x);
 const gi = async (p: any): Promise<any> => p.getInterface();
@@ -27,9 +27,11 @@ function logFor(meta: string, block: number) {
 }
 
 function mockChain(snap: any, logs: any[], balances: Record<string, string>) {
+  const chain = trackChain(snap); // 0.3: scan visits every network; these Ethereum logs exist only on chain 0x1
   snap.mockJsonRpc((req: any) => {
     if (req.method === 'eth_blockNumber') return '0x1408e80'; // 21008000
     if (req.method === 'eth_getLogs') {
+      if (chain.current !== '0x1') return [];
       const from = parseInt(req.params[0].fromBlock, 16);
       const to = parseInt(req.params[0].toBlock, 16);
       return logs.filter((l) => {

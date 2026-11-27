@@ -3,7 +3,7 @@ import { installSnap } from '@metamask/snaps-jest';
 
 import { ANNOUNCEMENT_TOPIC, encodeAnnouncementData, generateStealthAddress } from './stealth';
 import { decodeSignedTx1559 } from './tx';
-import { mockWallet, shareAndUnlock } from './testkit';
+import { mockWallet, shareAndUnlock, trackChain } from './testkit';
 import { encodeTransfer, pickGasPrice, planEth, planToken, safetyChecks } from './withdraw';
 
 const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
@@ -53,11 +53,12 @@ async function setup(opts: { token?: boolean; ethWei: bigint; tokenUnits?: bigin
     transactionHash: `0x${'cd'.repeat(32)}`,
   };
   const sent: string[] = [];
+  const chain = trackChain(snap, { start: opts.chainId ?? '0x1' });
   snap.mockJsonRpc((req: any) => {
     switch (req.method) {
-      case 'eth_chainId': return opts.chainId ?? '0x1';
       case 'eth_blockNumber': return '0x1408e80';
       case 'eth_getLogs': {
+        if (chain.current !== '0x1') return []; // the payment exists only on Ethereum
         const b = 21000092;
         return parseInt(req.params[0].fromBlock, 16) <= b && b <= parseInt(req.params[0].toBlock, 16) ? [log] : [];
       }
@@ -75,7 +76,7 @@ async function setup(opts: { token?: boolean; ethWei: bigint; tokenUnits?: bigin
   });
   const home = await snap.onHomePage();
   await home.getInterface().clickElement('scan');
-  return { snap, home, s, sent };
+  return { snap, home, s, sent, chain };
 }
 
 describe('withdraw in the snap (simulation)', () => {
@@ -166,14 +167,16 @@ describe('withdraw in the snap (simulation)', () => {
     expect(sent).toHaveLength(0);
   });
 
-  it('refuses to sign on a chain other than Ethereum mainnet', async () => {
-    const { home, sent } = await setup({ ethWei: 10n ** 15n, chainId: '0xaa36a7' });
+  it('refuses to sign when MetaMask is not on the payment\'s chain (Ethereum payment, provider stuck on Sepolia)', async () => {
+    const { home, sent, chain } = await setup({ ethWei: 10n ** 15n, chainId: '0xaa36a7' });
     await home.getInterface().clickElement('wd-0');
     const ui = home.getInterface();
     await ui.typeInField('to', DEST);
     await ui.clickElement('wd-review');
+    // from now on the provider stays on Sepolia and ignores the switch request
+    Object.defineProperty(chain, 'current', { get: () => '0xaa36a7', set: () => undefined });
     await home.getInterface().clickElement('wd-confirm');
-    expect(text(home.getInterface().content)).toContain('switch metamask to ethereum mainnet');
+    expect(text(home.getInterface().content)).toContain('metamask is not on ethereum');
     expect(sent).toHaveLength(0);
   });
 });

@@ -5,6 +5,22 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+Multichain receive (candidate for 0.3.0, not published). Keys are unchanged: the same account and PIN give the same receive address on every network.
+
+### Added
+- Scan and withdraw on Robinhood Chain (4663), Arbitrum One (42161) and Base (8453) next to Ethereum, through the same ERC-5564 Announcer (`0x55649E01...`, identical bytecode on all four). The snap switches only its own MetaMask network with `wallet_switchEthereumChain` and checks `eth_chainId` before every read and before signing.
+- One scan cursor per chain (Robinhood Chain starts at its first Announcement block, Arbitrum and Base look back 14 days, Ethereum 50,000 blocks as before). Progress is saved after every page; a refused block range is halved automatically; a rate-limited RPC keeps progress and asks to scan again.
+- Home page: "Scan all networks" plus a single-network scan, the network next to every payment, a network choice for pay links (`c=rh|arb|base`, same as eph.money /r; Ethereum links are unchanged). `getPayLink` accepts an optional `chain`.
+- A network that is not added in MetaMask (often Robinhood Chain) gives a clear note; the other networks still scan.
+
+### Changed
+- Withdrawals are signed for the payment's own chain id. Fees per network: Ethereum and Base use one price for fee and tip (exact ETH sweep); Arbitrum chains use tip 0 and 2x the base fee and always use `eth_estimateGas` (+20%), because 21000 gas is not enough there; Base reserves the L1 data fee from the GasPriceOracle (`getL1FeeUpperBound`) and shows it in the review.
+- Explorer link after a withdrawal follows the network (Etherscan, Blockscout for Robinhood Chain, Arbiscan, Basescan).
+- State from 0.2.x is migrated: existing payments are Ethereum payments and the old cursor stays the Ethereum cursor.
+
+### Unchanged
+- Manifest permissions (no `endowment:network-access`, no new endowment). Keys stay in the snap, the PIN never enters a signed message, a log or an RPC request.
+
 ## [0.2.2]
 
 Fix for "Unlock closes and no signature request appears" in MetaMask Flask. Keys are unchanged from 0.2.1 (same account and PIN give the same receive address).

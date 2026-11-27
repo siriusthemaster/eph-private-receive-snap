@@ -52,15 +52,16 @@ export type Plan =
   | { ok: true; kind: 'token'; token: string; amount: bigint; gasLimit: bigint; gasPrice: bigint; fee: bigint; data: string; txTo: string; value: 0n }
   | { ok: false; reason: string; needWei?: bigint };
 
-export function planEth(balanceWei: bigint, gasPrice: bigint, gasLimit = ETH_TRANSFER_GAS): Plan {
-  const fee = gasLimit * gasPrice;
+/** extraFee: fee paid outside gasLimit * gasPrice (OP-stack L1 data fee reserve). 0 on Ethereum and Arbitrum chains. */
+export function planEth(balanceWei: bigint, gasPrice: bigint, gasLimit = ETH_TRANSFER_GAS, extraFee = 0n): Plan {
+  const fee = gasLimit * gasPrice + extraFee;
   if (balanceWei <= fee) return { ok: false, reason: 'Not enough ETH on this address to pay the network fee.', needWei: fee - balanceWei };
   return { ok: true, kind: 'eth', value: balanceWei - fee, gasLimit, gasPrice, fee, data: '0x', txTo: '' };
 }
 
-export function planToken(token: string, to: string, tokenBalance: bigint, ethBalance: bigint, gasPrice: bigint, gasLimit = TOKEN_TRANSFER_GAS_FALLBACK): Plan {
+export function planToken(token: string, to: string, tokenBalance: bigint, ethBalance: bigint, gasPrice: bigint, gasLimit = TOKEN_TRANSFER_GAS_FALLBACK, extraFee = 0n): Plan {
   if (tokenBalance <= 0n) return { ok: false, reason: 'No token balance on this address.' };
-  const fee = gasLimit * gasPrice;
+  const fee = gasLimit * gasPrice + extraFee;
   if (ethBalance < fee) {
     return {
       ok: false,
@@ -77,3 +78,30 @@ export function formatUnits(v: bigint, decimals: number, maxFrac = 6) {
   const frac = (v % base).toString().padStart(decimals, '0').slice(0, maxFrac).replace(/0+$/u, '');
   return `${whole}${frac ? `.${frac}` : ''}`;
 }
+
+/** Fee caps per network fee model. */
+export type FeeCaps = { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint };
+export function feeCaps(model: 'l1' | 'arbitrum' | 'op', baseFee: bigint, priority: bigint): FeeCaps {
+  if (model === 'arbitrum') {
+    // Arbitrum chains ignore the tip and charge the base fee. 2x headroom so a base fee rise does not strand the tx; the unused part stays as dust.
+    const b = baseFee > 0n ? baseFee : 10n ** 7n; // 0.01 gwei floor (Arbitrum minimum base fee)
+    return { maxFeePerGas: b * 2n, maxPriorityFeePerGas: 0n };
+  }
+  const p = pickGasPrice(baseFee, priority);
+  return { maxFeePerGas: p, maxPriorityFeePerGas: p }; // fee == tip cap: effective price is exactly p, the ETH sweep leaves no dust
+}
+
+/** Gas limit from an estimate: Ethereum/OP plain transfers stay at exactly 21000; anything else gets 20% headroom. */
+export function gasFromEstimate(estimate: bigint) {
+  return estimate === ETH_TRANSFER_GAS ? estimate : (estimate * 6n) / 5n;
+}
+
+/** OP-stack GasPriceOracle (Base). */
+export const OP_GAS_ORACLE = '0x420000000000000000000000000000000000000F';
+/** getL1FeeUpperBound(uint256 unsignedTxSize), Fjord and later. */
+export function encodeL1FeeUpperBound(unsignedTxSize: number) {
+  return `0xf1c7a58b${pad32(unsignedTxSize.toString(16))}`;
+}
+export const L1_FEE_FALLBACK = 10n ** 13n; // 0.00001 ETH if the oracle cannot be read
+/** L1 data fee reserve: 2x the oracle bound plus 1 gwei, same rule as eph.money /r-scan. */
+export const l1Reserve = (l1Fee: bigint) => l1Fee * 2n + 10n ** 9n;
