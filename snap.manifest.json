@@ -7,7 +7,7 @@
     "url": "git+https://github.com/siriusthemaster/eph-private-receive-snap.git"
   },
   "source": {
-    "shasum": "SUxj/ut7urrmEnlXeZBU3hlN0ZV20s/q+96Iid3pz7g=",
+    "shasum": "YvP80ve91PvZvMX4jdnUx30PcxJInAUZCXRAhJYYJ9I=",
     "location": {
       "npm": {
         "filePath": "dist/bundle.js",

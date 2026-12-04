@@ -188,8 +188,9 @@ describe('scheme 3 on the home page', () => {
     expect(tx.chainId).toBe(11155111n);
     expect(from.toLowerCase()).toBe(mine.p.stealthAddress.toLowerCase());
     expect(tx.to.toLowerCase()).toBe(DEST);
-    // Sepolia charges new-account state gas (about 207k to a never-used address): estimated +20%, not a flat 21000
-    expect(tx.gasLimit).toBe((207_391n * 6n) / 5n);
+    // Sepolia charges new-account state gas (about 207k to a never-used address): the estimate as is (no +20%, which would
+    // be refunded to the one-time address as dust), not a flat 21000
+    expect(tx.gasLimit).toBe(207_391n);
     expect(tx.value + tx.gasLimit * tx.maxFeePerGas).toBe(10n ** 15n);
     const body = text(home.getInterface().content);
     expect(body).toContain('sepolia.etherscan.io/tx/');

@@ -636,10 +636,12 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
     if (gasLimit === null) return `Could not estimate the ${c.name} network fee. Nothing was sent, try again.`;
   } else if (c.stateGas) {
     // New-account state gas (live on Sepolia: about 207k to a never-used address) makes a flat 21000 revert: always estimate.
-    // Exactly 21000 stays an exact sweep, more gets +20%. Turn stateGas on for a mainnet chain when it ships there.
+    // Use the estimate as is, no +20%: fee cap == tip cap, so any unused gas is refunded to the one-time address and stays
+    // there as dust (a +20% limit left about 9% of a 0.0005 ETH payment behind in the Flask test). The node's estimate is the
+    // lowest limit that succeeds and a plain transfer does not depend on the value. Turn stateGas on for a mainnet chain when it ships there.
     gasLimit = await bestEffort(async () => {
       const est = BigInt(await rpc('eth_estimateGas', [{ from: f.stealthAddress, to, value: '0x1' }]));
-      return est <= ETH_TRANSFER_GAS ? ETH_TRANSFER_GAS : (est * 6n) / 5n;
+      return est <= ETH_TRANSFER_GAS ? ETH_TRANSFER_GAS : est;
     }, null as bigint | null);
     if (gasLimit === null) return `Could not estimate the ${c.name} network fee. Nothing was sent, try again.`;
   } else {

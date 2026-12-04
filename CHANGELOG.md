@@ -14,7 +14,7 @@ ERC-8441 scheme 3 receive (hybrid ML-KEM-768 + secp256k1, Sepolia testnet previe
 - Dapp RPC `getPqMetaAddress` (meta-address, URI, commitment) and `getCommitKeysTx` (adds `commitKeys(3, meta)` calldata for the ERC-8441 Section 4 registry sketch `0x0201A0e95407A48c76825Ec0DB7626037553F954` on Sepolia, for the dapp to send from the user's account; the snap sends nothing). Both behind a confirmation. No private key, tracking key or signature is ever returned.
 
 ### Fixed
-- Sepolia withdrawals estimate gas also for plain addresses (`stateGas` chains): with new-account state gas a transfer to a never-used address costs about 207k gas there, so the flat 21000 used on Ethereum would revert. Ethereum, Arbitrum and Base behave as before.
+- Sepolia withdrawals estimate gas also for plain addresses (`stateGas` chains): with new-account state gas a transfer to a never-used address costs about 207k gas there, so the flat 21000 used on Ethereum would revert. The estimate is used as is (no +20% headroom): the fee cap equals the tip cap, so unused gas would be refunded to the one-time address and stay behind as dust. Ethereum, Arbitrum and Base behave as before.
 
 ### Multichain receive
 
