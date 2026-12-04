@@ -12,6 +12,13 @@ npm: [`eph-private-receive-snap`](https://www.npmjs.com/package/eph-private-rece
 - Scans the canonical ERC-5564 Announcer (`0x55649E01B5Df198D18D95b5cc5051630cfD45564`) through MetaMask's own provider and lists payments found for you, with ETH and token balances.
 - Withdraws from a one-time address to an address you choose: all ETH, or the full ERC-20 balance (for example USDC). You review the network fee and safety checks first, then confirm.
 
+## ERC-6538 registry
+- **Register:** publish your scheme 1 receive address once in the canonical ERC-6538 registry (`0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538`, same address on Ethereum, Base, Arbitrum One, Robinhood Chain and Sepolia). A site asks the snap with `getRegisterKeysTx`, you confirm in the snap, then approve the `registerKeys(1, address)` transaction in MetaMask. The snap never sends it on its own.
+- Registering is public: anyone can see that the sending account uses stealth receiving. Payments to you stay unlinked from it. Register from the account people already know you by (for example your ENS account), not from one you want to keep separate.
+- **Check my registration** (home page): is your current address registered for your unlock account on a network, and on Sepolia is your scheme 3 commitment set.
+- **Look up** (home page or `lookupMetaAddress`): any 0x address or ENS name, on any of the five networks. Shows the scheme 1 address with a pay link, a full scheme 3 address if one is registered, and on Sepolia the ERC-8441 scheme 3 commitment. Commitment bytes are shown only after keccak256 and the SDK checks pass.
+- Scheme 3 uses the ERC-8441 commitment (`commitKeys`, about 160k gas) instead of writing all 1250 bytes into the registry (about 4.56M gas). Preview on Sepolia only.
+
 ## ERC-8441 scheme 3 (testnet preview)
 - The same unlock also derives scheme 3 keys: same signature and PIN, a separate scrypt domain, then the ERC-8441 reference derivation from [`@ephmoney/stealth-receive/pq`](https://www.npmjs.com/package/@ephmoney/stealth-receive). Scheme 1 and scheme 3 keys are independent.
 - The home page shows the 1250-byte scheme 3 address and `keccak256` of it (the value `commitKeys` stores in the ERC-8441 Section 4 registry). "Scan Sepolia (scheme 3)" reads schemeId 3 announcements on Sepolia; payments found there are listed as "Sepolia (scheme 3)" and withdraw like any other.
@@ -44,9 +51,9 @@ Use `npm:eph-private-receive-snap` as `snapId` for the published snap. The same 
 ## Permissions
 | Permission | Why |
 |---|---|
-| `endowment:rpc` (dapps only) | Dapps can ask for your public receive address, a pay link, the scheme 3 address or a `commitKeys` transaction to send themselves, each behind a confirmation. |
-| `endowment:ethereum-provider` | Read chain data, ask you to pick an account and sign the key message, broadcast withdrawals you confirmed. Switches only this snap's network (Ethereum, Robinhood Chain, Arbitrum One, Base, and Sepolia for scheme 3) with `wallet_switchEthereumChain`; Robinhood Chain must already be added in MetaMask. |
-| `endowment:page-home` | The snap's home page (receive address, pay links, payments, withdrawals, Lock). |
+| `endowment:rpc` (dapps only) | Dapps can ask for your public receive address, a pay link, the scheme 3 address, or a `registerKeys` or `commitKeys` transaction to send themselves, each behind a confirmation. They can also look up public registry entries. |
+| `endowment:ethereum-provider` | Read chain data (including registry entries and ENS names), ask you to pick an account and sign the key message, broadcast withdrawals you confirmed. Switches only this snap's network (Ethereum, Robinhood Chain, Arbitrum One, Base, and Sepolia for scheme 3) with `wallet_switchEthereumChain`; Robinhood Chain must already be added in MetaMask. |
+| `endowment:page-home` | The snap's home page (receive address, pay links, payments, withdrawals, registry check and lookup, Lock). |
 | `endowment:lifecycle-hooks` | A short welcome note after install. |
 | `snap_dialog` | Confirmations and the PIN prompt. |
 | `snap_manageState` | Encrypted local state: derived key material while unlocked, found payments, past destinations. Never the PIN. |
@@ -55,7 +62,7 @@ Use `npm:eph-private-receive-snap` as `snapId` for the published snap. The same 
 ```js
 await ethereum.request({
   method: 'wallet_requestSnaps',
-  params: { 'npm:eph-private-receive-snap': { version: '^0.3.0' } },
+  params: { 'npm:eph-private-receive-snap': { version: '^0.4.0' } },
 });
 ```
 Until the snap is listed in the MetaMask Snaps Directory it runs in MetaMask Flask only. From source:
@@ -93,7 +100,22 @@ await ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainI
 const [from] = await ethereum.request({ method: 'eth_requestAccounts' });
 await ethereum.request({ method: 'eth_sendTransaction', params: [{ from, ...tx }] });
 ```
-Each call shows a confirmation. If the snap is locked, the user unlocks first (PIN + signature). Dapps never get keys, signatures, found payments or withdrawals.
+ERC-6538 registry:
+```js
+// registerKeys(1, meta) for the canonical registry. The dapp sends it from the user's account.
+const reg = await ethereum.request({
+  method: 'wallet_invokeSnap',
+  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'getRegisterKeysTx', params: { chain: 'eth' } } },
+});
+await ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: reg.chainId }] });
+await ethereum.request({ method: 'eth_sendTransaction', params: [{ from, ...reg.tx }] });
+// Public lookup, no confirmation: scheme1, scheme3 and (Sepolia) the scheme 3 commitment
+const found = await ethereum.request({
+  method: 'wallet_invokeSnap',
+  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'lookupMetaAddress', params: { query: 'name.eth', chain: 'eth' } } },
+});
+```
+Each call except `lookupMetaAddress` shows a confirmation. If the snap is locked, the user unlocks first (PIN + signature). Dapps never get keys, signatures, found payments or withdrawals.
 
 ## Develop and test
 ```
@@ -107,7 +129,7 @@ npm run verify:bundle # no key-management APIs in the bundle, exact permission s
 ```
 
 ## Status
-Version 0.3.0 (unreleased). No third-party audit (not required by MetaMask for snaps that do not use key-management APIs). See [SECURITY.md](SECURITY.md) and [THREAT_MODEL.md](THREAT_MODEL.md). Coming from 0.2.0? Unlock again; you get a new receive address (the PIN was removed from the signed message).
+Version 0.4.0 (unreleased). 0.3.0 is on npm. No third-party audit (not required by MetaMask for snaps that do not use key-management APIs). See [SECURITY.md](SECURITY.md) and [THREAT_MODEL.md](THREAT_MODEL.md). Coming from 0.2.0? Unlock again; you get a new receive address (the PIN was removed from the signed message).
 
 ## License
 Dual licensed under [MIT-0](LICENSE.MIT0) or [Apache-2.0](LICENSE.APACHE2), at your option (SPDX: `(MIT-0 OR Apache-2.0)`). Code origin: see [NOTICE.md](NOTICE.md).

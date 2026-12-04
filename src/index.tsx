@@ -60,10 +60,30 @@ import {
   safetyChecks,
 } from './withdraw';
 import type { Check } from './withdraw';
-import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, PQ_CHAINS, SEPOLIA, chainByKey, chainOf, isRangeError, isRateLimit, startBlock, txUrl } from './chains';
+import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, PQ_CHAINS, SEPOLIA, chainById, chainByKey, chainOf, isRangeError, isRateLimit, startBlock, txUrl } from './chains';
 import { PQ_SCHEME_ID, commitKeysRequest, pqKeysFromMaster, pqLogFilter, pqMasterFromSignatureAndPin, pqStealthPrivateKey, publicPqInfo, scanPq } from './pq';
 import type { RawLog, SnapPqKeys } from './pq';
 import type { ChainCfg } from './chains';
+import {
+  COMMITMENTS_DEPLOY_BLOCK,
+  REGISTRY,
+  REGISTRY_CHAINS,
+  addrCall,
+  commitmentOfCall,
+  decodeAddressWord,
+  decodeCommitment,
+  decodeScheme1,
+  decodeScheme3Full,
+  metaOfCall,
+  ownStatus,
+  parseLookupQuery,
+  registerKeysRequest,
+  registryChainByKey,
+  resolverCall,
+} from './registry';
+import type { LookupResult } from './registry';
+import { PQ_REGISTRY } from './pq';
+import { resolveCommittedMetaAddress, metaAddressToUri } from '@ephmoney/stealth-receive/pq';
 
 export const INITIAL_LOOKBACK = 50_000; // Ethereum: blocks scanned on first run (about 7 days). Other chains: see chains.ts
 export const CHUNK = 5_000;
@@ -114,7 +134,9 @@ type SigKeys = { version: 2; account: string; meta: string; pSpend: string; pVie
 type UnlockTrace = { step: 'account' | 'pin' | 'sign' | 'derive'; at: number };
 type ChainScan = { lastBlock: number | null; span?: number };
 /** lastBlock is the Ethereum cursor (kept in sync with scans['1'] so a 0.2.x downgrade does not rescan). scans holds one cursor per chain id. */
-type State = { sigKeys?: SigKeys | null; unlockNote?: string | null; unlockTrace?: UnlockTrace | null; lastMeta?: string; lastBlock: number | null; scans?: Record<string, ChainScan>; found: Found[]; link?: string; linkChain?: string; scanChain?: string; destinations?: string[]; pending?: Pending | null };
+type State = { sigKeys?: SigKeys | null; unlockNote?: string | null; unlockTrace?: UnlockTrace | null; lastMeta?: string; lastBlock: number | null; scans?: Record<string, ChainScan>; found: Found[]; link?: string; linkChain?: string; scanChain?: string; destinations?: string[]; pending?: Pending | null; lookup?: LookupResult | null; lookupChain?: string; regCheck?: RegCheck | null; regChain?: string };
+/** Result of "Check my registration" (public data only). */
+type RegCheck = { chainId: number; chain: string; account: string; scheme1: 'registered' | 'different' | 'none' | 'invalid'; commitment?: 'registered' | 'different' | 'none'; at: number };
 
 export class LockedError extends Error {
   constructor() {
@@ -318,6 +340,75 @@ export async function useChain(c: ChainCfg) {
   }
   const now = BigInt(await rpc('eth_chainId'));
   if (now !== BigInt(c.id)) throw new ChainUnavailableError(`MetaMask is not on ${c.name}. Nothing was read or sent.`);
+}
+
+const ethCall = async (call: { to: string; data: string }) => (await rpc('eth_call', [{ to: call.to, data: call.data }, 'latest'])) as string;
+
+/** The canonical registry must have code on this network before anything is read from it or a transaction is prepared for it. */
+async function requireRegistry(c: ChainCfg) {
+  const code = String(await rpc('eth_getCode', [REGISTRY, 'latest']));
+  if (!code || /^0x0*$/u.test(code)) throw new Error(`The ERC-6538 registry is not deployed on ${c.name}. Nothing was read or prepared.`);
+}
+
+/** ENS name to address on Ethereum (the ENS registry, then the name's resolver). Read only. */
+async function resolveEns(name: string, node: string): Promise<string> {
+  await useChain(DEFAULT_CHAIN);
+  const resolver = decodeAddressWord(await ethCall(resolverCall(node)));
+  if (!resolver) throw new Error(`${name} has no ENS resolver on Ethereum. Check the spelling or paste the 0x address.`);
+  const addr = decodeAddressWord(await ethCall(addrCall(resolver, node)));
+  if (!addr) throw new Error(`${name} does not point to an address.`);
+  return addr;
+}
+
+/**
+ * Look up what an address or ENS name published: scheme 1 and full scheme 3 bytes in the canonical ERC-6538 registry on the
+ * chosen network, plus (Sepolia) the ERC-8441 commitment, whose bytes are accepted only when keccak256 matches. Public data only.
+ */
+export async function lookupRegistry(query: unknown, chainKey: unknown): Promise<LookupResult> {
+  const q = parseLookupQuery(query);
+  const c = registryChainByKey(chainKey) ?? DEFAULT_CHAIN;
+  const address = q.kind === 'address' ? q.address : await resolveEns(q.name, q.node);
+  await useChain(c);
+  await requireRegistry(c);
+  const scheme1 = decodeScheme1(await ethCall(metaOfCall(address, 1)));
+  const scheme3 = decodeScheme3Full(await ethCall(metaOfCall(address, PQ_SCHEME_ID)));
+  const out: LookupResult = { query: String(query).trim().slice(0, 100), address, chainId: c.id, chain: c.name, scheme1, scheme3, at: Date.now() };
+  if (q.kind === 'ens') out.ensName = q.name;
+  if (c.id === SEPOLIA.id) {
+    const value = await bestEffort(async () => decodeCommitment(await ethCall(commitmentOfCall(PQ_REGISTRY, address))), null);
+    if (value) {
+      const head = parseInt(await rpc('eth_blockNumber'), 16);
+      const resolved = await bestEffort(
+        () => resolveCommittedMetaAddress((a: { method: string; params?: unknown[] }) => rpc(a.method, a.params ?? []), { registry: PQ_REGISTRY, registrant: address, fromBlock: COMMITMENTS_DEPLOY_BLOCK, toBlock: head, chunk: 50_000 }),
+        null,
+      );
+      out.commitment = resolved
+        ? { value, verified: true, uri: metaAddressToUri(resolved.meta) }
+        : { value, verified: false, note: 'A commitment is set, but no matching bytes were found in the registry logs. Ask the receiver for the address and check it against this commitment.' };
+    } else {
+      out.commitment = { value: null, verified: false };
+    }
+  }
+  return out;
+}
+
+/** Is this session's scheme 1 address (and, on Sepolia, its scheme 3 commitment) registered for the account the keys come from? */
+async function checkOwnRegistration(chainKey: unknown): Promise<RegCheck> {
+  const keys = await loadKeys();
+  if (!keys) throw new LockedError();
+  const st = await getState();
+  const account = st.sigKeys?.account;
+  if (!account) throw new Error('No account in this session. Lock and unlock again.');
+  const c = registryChainByKey(chainKey) ?? DEFAULT_CHAIN;
+  await useChain(c);
+  await requireRegistry(c);
+  const r: RegCheck = { chainId: c.id, chain: c.name, account, scheme1: ownStatus(decodeScheme1(await ethCall(metaOfCall(account, 1))), keys.meta), at: Date.now() };
+  if (c.id === SEPOLIA.id && st.sigKeys?.pqMaster) {
+    const mine = pqKeysFromMaster(st.sigKeys.pqMaster).commitment.toLowerCase();
+    const v = await bestEffort(async () => decodeCommitment(await ethCall(commitmentOfCall(PQ_REGISTRY, account))), null);
+    r.commitment = !v ? 'none' : v.toLowerCase() === mine ? 'registered' : 'different';
+  }
+  return r;
 }
 
 function scanCursor(state: State, c: ChainCfg): ChainScan {
@@ -753,7 +844,108 @@ function pqUi(state: State) {
 }
 const PQ_META_BYTES_TEXT = '1250 bytes';
 
-function homeUi(meta: string, state: State, note?: string) {
+const REG1_TEXT: Record<RegCheck['scheme1'], string> = {
+  registered: 'Registered. Senders who look up this account find your private receive address.',
+  different: 'This account has a different scheme 1 address registered (other keys or an older PIN). Register again to replace it.',
+  none: 'Not registered yet.',
+  invalid: 'The registry holds bytes that are not a valid scheme 1 address. Register again to replace them.',
+};
+const REG3_TEXT: Record<NonNullable<RegCheck['commitment']>, string> = {
+  registered: 'Scheme 3 commitment: registered, matches your scheme 3 address.',
+  different: 'Scheme 3 commitment: set, but for a different scheme 3 address.',
+  none: 'Scheme 3 commitment: not set.',
+};
+
+function lookupUi(r: LookupResult) {
+  return (
+    <Section>
+      <Text>{`Result on ${r.chain}${r.ensName ? ` for ${r.ensName}` : ''}`}</Text>
+      <Row label="Registrant">
+        <Address address={r.address as `0x${string}`} />
+      </Row>
+      {r.scheme1.status === 'ok' ? (
+        <Box>
+          <Text>Scheme 1 (secp256k1, ERC-5564): registered</Text>
+          <Copyable value={r.scheme1.uri} />
+          {r.chainId === SEPOLIA.id ? (
+            <Text>Sepolia is a testnet: no pay link. The address above works on every network.</Text>
+          ) : (
+            <Box>
+              <Text>{`Pay link for this receiver on ${r.chain}`}</Text>
+              <Copyable value={payLink(r.scheme1.meta, { chain: chainById(r.chainId)?.key })} />
+            </Box>
+          )}
+        </Box>
+      ) : (
+        <Text>{r.scheme1.status === 'none' ? 'Scheme 1 (secp256k1, ERC-5564): not registered' : 'Scheme 1: the registry holds invalid bytes, do not pay to them'}</Text>
+      )}
+      {r.scheme3.status === 'ok' ? (
+        <Box>
+          <Text>Scheme 3 (ML-KEM-768 plus secp256k1, ERC-8441): full address registered</Text>
+          <Copyable value={r.scheme3.uri} />
+        </Box>
+      ) : (
+        <Text>{r.scheme3.status === 'none' ? 'Scheme 3 full address: not registered' : 'Scheme 3: the registry holds invalid bytes, do not pay to them'}</Text>
+      )}
+      {r.commitment ? (
+        r.commitment.value ? (
+          <Box>
+            <Text>{r.commitment.verified ? 'Scheme 3 commitment (Sepolia sketch): set, address found and verified against it' : 'Scheme 3 commitment (Sepolia sketch): set'}</Text>
+            <Copyable value={r.commitment.value} />
+            {r.commitment.uri ? <Copyable value={r.commitment.uri} /> : null}
+            {r.commitment.note ? <Text>{r.commitment.note}</Text> : null}
+          </Box>
+        ) : (
+          <Text>Scheme 3 commitment (Sepolia sketch): not set</Text>
+        )
+      ) : null}
+    </Section>
+  );
+}
+
+/** ERC-6538 block of the home page: own registration status, how to register, and lookup of anyone. Public data only. */
+function registryUi(state: State, lookupNote?: string) {
+  const rc = state.regCheck;
+  return (
+    <Section>
+      <Heading>Registry (ERC-6538)</Heading>
+      <Text>Publish your private receive address once in the canonical ERC-6538 registry, so people can pay you privately from your account or ENS name alone. Registering shows publicly that this account receives stealth payments. The payments themselves stay unlinked from it.</Text>
+      <Text>{'To register, use a site that supports this snap and press Register. MetaMask shows the registerKeys transaction from your account, you review the gas and approve it. This snap never sends it on its own.'}</Text>
+      <Form name="reg-form">
+        <Field label="Network">
+          <Dropdown name="regChain" value={state.regChain ?? 'eth'}>
+            {REGISTRY_CHAINS.map((c) => (
+              <Option value={c.key}>{c.name}</Option>
+            ))}
+          </Dropdown>
+        </Field>
+        <Button type="submit" name="reg-check">Check my registration</Button>
+      </Form>
+      {rc ? <Text>{`${rc.chain}: ${REG1_TEXT[rc.scheme1]}`}</Text> : null}
+      {rc?.commitment ? <Text>{REG3_TEXT[rc.commitment]}</Text> : null}
+      <Divider />
+      <Text>Look up anyone</Text>
+      <Form name="lookup-form">
+        <Field label="Address or ENS name">
+          <Input name="q" placeholder="name.eth or 0x..." />
+        </Field>
+        <Field label="Registry network">
+          <Dropdown name="lookupChain" value={state.lookupChain ?? 'eth'}>
+            {REGISTRY_CHAINS.map((c) => (
+              <Option value={c.key}>{c.name}</Option>
+            ))}
+          </Dropdown>
+        </Field>
+        <Button type="submit" name="lookup">Look up</Button>
+      </Form>
+      {lookupNote ? <Text>{lookupNote}</Text> : null}
+      {state.lookup ? lookupUi(state.lookup) : null}
+      <Text>ENS names are read on Ethereum. Registry reads go through MetaMask, like scanning.</Text>
+    </Section>
+  );
+}
+
+function homeUi(meta: string, state: State, note?: string, regNote?: string) {
   const account = state.sigKeys?.account;
   return (
     <Box>
@@ -820,6 +1012,8 @@ function homeUi(meta: string, state: State, note?: string) {
       <Banner title="What this hides" severity="info">
         <Text>{HONESTY}</Text>
       </Banner>
+      <Divider />
+      {registryUi(state, regNote)}
       <Divider />
       {pqUi(state)}
       <Divider />
@@ -961,6 +1155,44 @@ export const onUserInput: OnUserInputHandler = async ({ id, event }) => {
     await snap.request({ method: 'snap_updateInterface', params: { id, ui: homeUi(keys.meta, await getState(), note) } });
     return;
   }
+  if (event.type === UserInputEventType.FormSubmitEvent && (event.name === 'lookup-form' || event.name === 'reg-form')) {
+    const v = (event.value ?? {}) as Record<string, unknown>;
+    let regNote: string | undefined;
+    if (event.name === 'lookup-form') {
+      const chainKey = (registryChainByKey(v.lookupChain) ?? DEFAULT_CHAIN).key;
+      try {
+        const r = await lookupRegistry(v.q, chainKey);
+        const st = await getState();
+        st.lookupChain = chainKey;
+        st.lookup = r;
+        await setState(st);
+      } catch (e) {
+        const st = await getState();
+        st.lookupChain = chainKey;
+        st.lookup = null;
+        await setState(st);
+        regNote = `Lookup failed: ${safeMessage(e)}`;
+      }
+    } else {
+      const chainKey = (registryChainByKey(v.regChain) ?? DEFAULT_CHAIN).key;
+      try {
+        const r = await checkOwnRegistration(chainKey);
+        const st = await getState();
+        st.regChain = chainKey;
+        st.regCheck = r;
+        await setState(st);
+      } catch (e) {
+        if (e instanceof LockedError) throw e;
+        const st = await getState();
+        st.regChain = chainKey;
+        st.regCheck = null;
+        await setState(st);
+        regNote = `Check failed: ${safeMessage(e)}`;
+      }
+    }
+    await showSafe(id, homeUi(keys.meta, await getState(), undefined, regNote));
+    return;
+  }
   if (event.type === UserInputEventType.FormSubmitEvent && event.name === 'link-form') {
     const v = (event.value ?? {}) as { amount?: string; note?: string; chain?: string };
     const amount = String(v.amount ?? '').trim();
@@ -1023,6 +1255,37 @@ export const onRpcRequest: OnRpcRequestHandler = async ({ origin, request }) => 
       const note = p.note ? String(p.note).slice(0, 140) : undefined;
       const chain = chainByKey(p.chain)?.key; // unknown or missing -> Ethereum link, as on eph.money /r
       const out: Json = { schemeId: 1, metaAddress: metaUri(keys.meta), link: payLink(keys.meta, { amount, note, chain }) };
+      return out;
+    }
+    case 'getRegisterKeysTx': {
+      const p = (request.params ?? {}) as Record<string, unknown>;
+      const c = registryChainByKey(p.chain ?? 'eth');
+      if (!c) throw new Error('Unknown network. Use eth, base, arb, rh or sepolia.');
+      const ok = await snap.request({
+        method: 'snap_dialog',
+        params: {
+          type: 'confirmation',
+          content: (
+            <Box>
+              <Heading>Publish your receive address?</Heading>
+              <Text>{`${origin} wants to register your private receive address (scheme 1) in the ERC-6538 registry on ${c.name}.`}</Text>
+              <Text>After that, anyone can look up your private receive address from the account that sends this transaction, or its ENS name, and pay you on a fresh one-time address.</Text>
+              <Banner title="Public on-chain" severity="warning">
+                <Text>Registering shows publicly that the sending account uses stealth receiving. Payments to you stay unlinked from it. Do not register from an account you want to keep separate.</Text>
+              </Banner>
+              <Text>{`This snap only prepares registerKeys(1, address) for the registry ${REGISTRY}. The site asks MetaMask to send it, and you review and approve it there, including the gas.`}</Text>
+            </Box>
+          ),
+        },
+      });
+      if (!ok) throw new UserRejectedRequestError();
+      const keys = await getKeys();
+      const out: Json = registerKeysRequest(keys.meta, c);
+      return out;
+    }
+    case 'lookupMetaAddress': {
+      const p = (request.params ?? {}) as Record<string, unknown>;
+      const out = (await lookupRegistry(p.query, p.chain ?? 'eth')) as unknown as Json;
       return out;
     }
     case 'getPqMetaAddress':

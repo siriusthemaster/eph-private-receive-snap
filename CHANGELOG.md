@@ -3,7 +3,22 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.3.0] (unreleased, not published)
+## [0.4.0] (unreleased, not published)
+
+ERC-6538 registry support: publish your receive address once and let anyone look up a receiver by address or ENS name. Receive, scan, withdraw, keys, PIN rules and manifest permissions are unchanged from 0.3.0.
+
+### Added
+- Dapp RPC `getRegisterKeysTx` (optional `chain`: `eth` default, `base`, `arb`, `rh`, `sepolia`): after a confirmation that names the site, the network and the canonical registry `0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538`, and warns that registering is public on-chain, it returns `registerKeys(1, meta)` calldata for the user's scheme 1 receive address. The site sends it from the user's account and the user approves it in MetaMask (snaps cannot send transactions). Unknown networks are refused before any dialog.
+- Dapp RPC `lookupMetaAddress` (`query`: 0x address or ENS name, optional `chain`): reads `stealthMetaAddressOf` for scheme 1 and scheme 3 in the canonical registry and, on Sepolia, the ERC-8441 scheme 3 commitment (`commitmentOf` in the registry sketch `0x0201A0e95407A48c76825Ec0DB7626037553F954`). Commitment bytes are taken from the `StealthMetaAddressCommitted` log only when keccak256 matches and the SDK validates them; anything else is reported as "set, not verified". Public data only, no confirmation needed, no keys involved.
+- Home page section "Registry (ERC-6538)": "Check my registration" per network (scheme 1 entry for the unlock account compared with your own address, plus the scheme 3 commitment on Sepolia), and "Look up" for any address or ENS name with the registered addresses, a pay link for the receiver and the scheme 3 commitment.
+- ENS names are resolved on Ethereum (ENS registry, then the name's resolver, read only). Plain ASCII names only; other names get a clear message asking for the 0x address.
+- Before reading or preparing anything for a network, the snap checks that the registry has code there.
+
+### Changed
+- 0.3.0 is published on npm.
+- Bundle 131 KB to 146 KB.
+
+## [0.3.0] (published 4 Dec 2026)
 
 ERC-8441 scheme 3 receive (hybrid ML-KEM-768 + secp256k1, Sepolia testnet preview) plus multichain receive. Scheme 1 keys are unchanged: the same account and PIN give the same ERC-5564 receive address on every network.
 
