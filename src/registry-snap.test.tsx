@@ -10,14 +10,19 @@ import { COMMITMENTS_SEPOLIA, COMMITTED_TOPIC } from '@ephmoney/stealth-receive/
 
 import { pqKeysFromMaster, pqMasterFromSignatureAndPin } from './pq';
 import { keysFromSignatureAndPin, keysMessage } from './sigkeys';
+import { keysV3FromSignatureAndPin } from './sigkeys';
 import { TEST_PIN, TEST_PRIV, addressOf, answerPins, keysFromSeed, mockWallet, shareAndUnlock, signPersonal, trackChain } from './testkit';
 import { namehash } from './registry';
 
 const gi = async (p: any): Promise<any> => p.getInterface();
 const text = (x: unknown) => JSON.stringify(x).toLowerCase();
 const SIG = signPersonal(TEST_PRIV, keysMessage());
-const S1 = keysFromSignatureAndPin(SIG, TEST_PIN);
-const PQ = pqKeysFromMaster(bytesToHex(pqMasterFromSignatureAndPin(SIG, TEST_PIN)));
+// 0.5.0+: current keys are generation 3; OLD1 / OLD_PQ are the generation 2 keys (the old address, still scanned).
+const V3 = keysV3FromSignatureAndPin(SIG, TEST_PIN);
+const S1 = V3.keys;
+const PQ = pqKeysFromMaster(bytesToHex(V3.pqMaster));
+const OLD1 = keysFromSignatureAndPin(SIG, TEST_PIN);
+const OLD_PQ = pqKeysFromMaster(bytesToHex(pqMasterFromSignatureAndPin(SIG, TEST_PIN)));
 const ME = addressOf(TEST_PRIV).toLowerCase();
 const BOB = keysFromSeed(`0x${'44'.repeat(32)}`);
 const BOB_ADDR = '0x00000000000000000000000000000000000b0b0b';
@@ -226,6 +231,16 @@ describe('registry on the home page', () => {
     body = text(home.getInterface().content);
     expect(body).toContain('sepolia: registered.');
     expect(body).toContain('scheme 3 commitment: registered, matches');
+  });
+
+  it('Check my registration (0.5): the old address from before 0.5 is recognised and the user is asked to register again', async () => {
+    const reg: Reg = { '0x1': { [`${ME}:1`]: OLD1.meta }, [SEP]: { [`${ME}:1`]: OLD1.meta } };
+    const { home } = await unlocked(reg, { [ME]: { meta: OLD_PQ.metaAddress, block: 12_300_000 } });
+    await home.getInterface().clickElement('reg-check');
+    expect(text(home.getInterface().content)).toContain('ethereum: your old address (keys from before 0.5) is registered. register again');
+    await home.getInterface().selectInDropdown('regChain', 'sepolia');
+    await home.getInterface().clickElement('reg-check');
+    expect(text(home.getInterface().content)).toContain('scheme 3 commitment: set for your old scheme 3 address');
   });
 
   it('Check my registration: another meta-address for this account is flagged', async () => {

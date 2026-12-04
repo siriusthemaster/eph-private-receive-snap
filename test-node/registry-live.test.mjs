@@ -44,10 +44,14 @@ test('live Sepolia: registerKeys tx input equals the snap calldata, registry and
   assert.equal(rc.status, '0x1');
   assert.equal(tx.to.toLowerCase(), R.REGISTRY.toLowerCase());
   assert.equal(tx.from.toLowerCase(), FLASK.toLowerCase());
+  // The live entry is mutable (later e2e runs register again, 0.5.0 registers the generation 3 address), so the 0.4.0 tx is checked
+  // on its own: its calldata is exactly what the snap builds for the meta-address it carries. The live entry must be a valid one.
   const entry = R.decodeScheme1(await call(SEPOLIA_RPCS, R.metaOfCall(FLASK, 1)));
   assert.equal(entry.status, 'ok');
   const sepolia = R.registryChainByKey('sepolia');
-  assert.equal(R.registerKeysRequest(entry.meta, sepolia).tx.data, tx.input.toLowerCase());
+  const input = tx.input.toLowerCase();
+  const sent = `0x${input.slice(10 + 64 * 3, 10 + 64 * 3 + 132)}`;
+  assert.equal(R.registerKeysRequest(sent, sepolia).tx.data, input);
   const commitment = R.decodeCommitment(await call(SEPOLIA_RPCS, R.commitmentOfCall(R.PQ_REGISTRY, FLASK)));
   assert.match(commitment, /^0x[0-9a-f]{64}$/u);
   const head = parseInt(await rpc(SEPOLIA_RPCS, 'eth_blockNumber', []), 16);

@@ -20,17 +20,21 @@ npm: [`eph-private-receive-snap`](https://www.npmjs.com/package/eph-private-rece
 - Scheme 3 uses the ERC-8441 commitment (`commitKeys`, about 160k gas) instead of writing all 1250 bytes into the registry (about 4.56M gas). Preview on Sepolia only.
 
 ## ERC-8441 scheme 3 (testnet preview)
-- The same unlock also derives scheme 3 keys: same signature and PIN, a separate scrypt domain, then the ERC-8441 reference derivation from [`@ephmoney/stealth-receive/pq`](https://www.npmjs.com/package/@ephmoney/stealth-receive). Scheme 1 and scheme 3 keys are independent.
+- The same unlock also derives scheme 3 keys: same signature and PIN, then the ERC-8441 reference derivation from [`@ephmoney/stealth-receive/pq`](https://www.npmjs.com/package/@ephmoney/stealth-receive). Scheme 1 and scheme 3 keys are independent.
 - The home page shows the 1250-byte scheme 3 address and `keccak256` of it (the value `commitKeys` stores in the ERC-8441 Section 4 registry). "Scan Sepolia (scheme 3)" reads schemeId 3 announcements on Sepolia; payments found there are listed as "Sepolia (scheme 3)" and withdraw like any other.
 - A payment to a scheme 3 address stays unlinkable even if secp256k1 is broken later (the ML-KEM-768 part protects the shared secret). Spending still uses a secp256k1 one-time account.
 - Sepolia only for now. The registry sketch (`0x0201A0e95407A48c76825Ec0DB7626037553F954`) is unaudited. Demo: https://bench.ephemeral.money/commit
 
 ## How your keys work
-- **Unlock** with one of your MetaMask accounts and a **PIN** you choose (at least 10 characters, plain keyboard characters).
-- MetaMask shows a sign request with a fixed text (`unlock my private receive keys (v2)`, plus the package domain and chain id 1). The text does **not** contain your PIN. You sign it twice. The snap checks that both signatures are identical (deterministic signing) and that they come from the chosen account, then derives your spend and view keys inside the snap with scrypt over the PIN and the canonical signature (`r` and low-s `s`).
+- **Unlock** with one of your MetaMask accounts and a **PIN** you choose (at least 10 characters, plain keyboard characters). The PIN is typed in a masked field. New keys ask twice and warn about weak PINs.
+- MetaMask shows a sign request with a fixed text (`unlock my private receive keys (v2)`, plus the package domain and chain id 1). The text does **not** contain your PIN. You sign it twice. The snap checks that both signatures are identical (deterministic signing) and that they come from the chosen account, then derives your keys inside the snap with scrypt (N=2^18, about one second and 256 MiB per guess) over the PIN and the canonical signature (`r` and low-s `s`).
 - **Restore on any device:** same account + same PIN = same keys and the same receive address. No seed phrase export, no backup file.
 - **If you lose the PIN,** payments received here cannot be opened. Write it down.
-- **Lock** removes the keys from the snap. Your payments stay on-chain; unlock again with the same account and PIN.
+- **Lock** removes the keys from the snap. Your payments stay on-chain; unlock again with the same account and PIN. The snap also locks itself after 5, 15 (default), 60 or 240 minutes without use; change it in the settings on the home page.
+- **Coming from 0.2.x to 0.4.x?** Your keys change, so you get a new receive address, and your old address keeps working: it is scanned and withdrawn as before and shown as "old address". The first unlock explains this and lets you keep your PIN or choose a new one for the new keys. With a new PIN, press "Open old address" and enter the old PIN when you need to withdraw old payments. Share the new address and register it again.
+
+## RPC privacy
+Scans, balance reads, fee reads and withdrawals go through MetaMask's RPC (Infura by default), which can see which one-time addresses one user checks and sweeps. Two opt-in settings help: "Decoy balance reads" also reads a few other people's one-time addresses in random order, and "Manual broadcast" signs a withdrawal and shows the raw transaction so you can send it through a node you choose. They reduce what the RPC learns; they do not make you invisible to it. For stronger privacy use your own node in MetaMask.
 - Works with MetaMask accounts from your Secret Recovery Phrase, imported accounts and hardware wallets that sign deterministically. Smart contract accounts (ERC-1271) are not supported and are refused with a clear message.
 - This snap does **not** use `snap_getEntropy`, `snap_getBip32Entropy`, `snap_getBip44Entropy` or `snap_manageAccounts`.
 
@@ -62,7 +66,7 @@ Use `npm:eph-private-receive-snap` as `snapId` for the published snap. The same 
 ```js
 await ethereum.request({
   method: 'wallet_requestSnaps',
-  params: { 'npm:eph-private-receive-snap': { version: '^0.4.0' } },
+  params: { 'npm:eph-private-receive-snap': { version: '^0.5.0' } },
 });
 ```
 Until the snap is listed in the MetaMask Snaps Directory it runs in MetaMask Flask only. From source:
@@ -129,7 +133,7 @@ npm run verify:bundle # no key-management APIs in the bundle, exact permission s
 ```
 
 ## Status
-Version 0.4.0 (unreleased). 0.3.0 is on npm. No third-party audit (not required by MetaMask for snaps that do not use key-management APIs). See [SECURITY.md](SECURITY.md) and [THREAT_MODEL.md](THREAT_MODEL.md). Coming from 0.2.0? Unlock again; you get a new receive address (the PIN was removed from the signed message).
+Version 0.5.0 (unreleased). 0.3.0 is on npm. No third-party audit (not required by MetaMask for snaps that do not use key-management APIs). See [SECURITY.md](SECURITY.md) and [THREAT_MODEL.md](THREAT_MODEL.md). Coming from 0.2.0 or later? Unlock again; you get a new receive address and your old one keeps working (see above).
 
 ## License
 Dual licensed under [MIT-0](LICENSE.MIT0) or [Apache-2.0](LICENSE.APACHE2), at your option (SPDX: `(MIT-0 OR Apache-2.0)`). Code origin: see [NOTICE.md](NOTICE.md).

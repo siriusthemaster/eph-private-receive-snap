@@ -2,13 +2,15 @@ import { describe, expect, it } from '@jest/globals';
 import { installSnap } from '@metamask/snaps-jest';
 import { bytesToHex } from '@noble/hashes/utils';
 
-import { keysFromSignatureAndPin, keysMessage } from './sigkeys';
+import { keysFromSignatureAndPin, keysMessage, keysV3FromSignatureAndPin } from './sigkeys';
 import { ANNOUNCEMENT_TOPIC, encodeAnnouncementData, generateStealthAddress } from './stealth';
-import { TEST_PIN, TEST_PRIV, addressOf, answerPins, keysFromSeed, mockWallet, shareAndUnlock, signPersonal, trackChain } from './testkit';
+import { TEST_PIN, TEST_PRIV, addressOf, answerPins, enterPin, keysFromSeed, mockWallet, pinDialog, shareAndUnlock, signPersonal, trackChain } from './testkit';
 
 const text = (x: unknown) => JSON.stringify(x);
 const gi = async (p: any): Promise<any> => p.getInterface();
-const expectedKeys = (pin = TEST_PIN, priv = TEST_PRIV) => keysFromSignatureAndPin(signPersonal(priv, keysMessage()), pin);
+// 0.5.0+: the address a user shares comes from key generation 3 (strong scrypt). Generation 2 stays as the old address.
+const expectedKeys = (pin = TEST_PIN, priv = TEST_PRIV) => keysV3FromSignatureAndPin(signPersonal(priv, keysMessage()), pin).keys;
+const legacyKeys = (pin = TEST_PIN, priv = TEST_PRIV) => keysFromSignatureAndPin(signPersonal(priv, keysMessage()), pin);
 
 function logFor(meta: string, block: number) {
   const s = generateStealthAddress(meta);
@@ -115,24 +117,30 @@ describe('unlock: keys from signature + PIN', () => {
     const w = mockWallet(snap);
     const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
     await (await gi(p)).ok();
-    await (await gi(p)).ok('123456789'); // 9 chars
-    const again = await gi(p);
+    const ui = await pinDialog(p);
+    await enterPin(ui, '123456789'); // 9 chars
+    const again = await pinDialog(p);
     expect(text(again.content)).toContain('at least 10 characters');
-    await again.ok(TEST_PIN);
-    await (await gi(p)).ok(TEST_PIN);
+    expect(w.signed).toHaveLength(0);
+    await enterPin(again, TEST_PIN);
     const res: any = await p;
     expect(res.response.result.metaAddress).toBe(`st:eth:${expectedKeys().meta}`);
     expect(w.signed.every((m) => m === keysMessage())).toBe(true);
     expect(w.signed.every((m) => !m.includes(TEST_PIN))).toBe(true);
   });
 
-  it('mismatched repeat PIN asks again; three failures abort without signing', async () => {
+  it('mismatched repeat PIN stays in the dialog with a warning and signs nothing; cancel then returns 4001', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
     const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
     await (await gi(p)).ok();
-    for (let i = 0; i < 3; i++) await answerPins(p, TEST_PIN, `${TEST_PIN}x`);
-    expect(await p).toRespondWithError(expect.objectContaining({ message: expect.stringContaining('did not match') }));
+    for (let i = 0; i < 3; i++) {
+      await answerPins(p, TEST_PIN, `${TEST_PIN}x`);
+      expect(text((await pinDialog(p)).content)).toContain('did not match');
+    }
+    expect(w.signed).toHaveLength(0);
+    await (await gi(p)).cancel();
+    expect(await p).toRespondWithError(expect.objectContaining({ code: 4001 }));
     expect(w.signed).toHaveLength(0);
   });
 
@@ -141,7 +149,7 @@ describe('unlock: keys from signature + PIN', () => {
     mockWallet(snap);
     const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
     await (await gi(p)).ok();
-    await (await gi(p)).ok('abcdefghij\nPIN: x');
+    await answerPins(p, 'abcdefghij\nPIN: x');
     expect(text((await gi(p)).content)).toContain('control characters');
   });
 
@@ -192,7 +200,8 @@ describe('unlock: keys from signature + PIN', () => {
     const body = text(res.response).toLowerCase();
     const k = expectedKeys();
     const sig = signPersonal(TEST_PRIV, keysMessage()).slice(2).toLowerCase();
-    for (const secret of [bytesToHex(k.pSpend), bytesToHex(k.pView), sig.slice(0, 64), sig.slice(64, 128), TEST_PIN.toLowerCase()]) expect(body).not.toContain(secret);
+    const old = legacyKeys();
+    for (const secret of [bytesToHex(k.pSpend), bytesToHex(k.pView), bytesToHex(old.pSpend), bytesToHex(old.pView), sig.slice(0, 64), sig.slice(64, 128), TEST_PIN.toLowerCase()]) expect(body).not.toContain(secret);
     expect(res.response.result.link).toMatch(/^https:\/\/eph\.money\/r#m=st%3Aeth%3A0x[0-9a-f]{132}&a=0\.05&n=Invoice\+12$/u);
   });
 });

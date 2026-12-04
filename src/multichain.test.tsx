@@ -9,7 +9,7 @@ import { resolve } from 'path';
 import { bytesToHex } from '@noble/hashes/utils';
 
 import { CHAINS, chainById, chainByKey, isRangeError, isRateLimit, startBlock } from './chains';
-import { keysFromSignatureAndPin, keysMessage, storedKeyMaterial } from './sigkeys';
+import { keysFromSignatureAndPin, keysMessage, keysV3FromSignatureAndPin, storedKeyMaterial } from './sigkeys';
 import { ANNOUNCEMENT_TOPIC, encodeAnnouncementData, generateStealthAddress, payLink } from './stealth';
 import { TEST_PIN, TEST_PRIV, addressOf, answerPins, mockWallet, shareAndUnlock, signPersonal, trackChain } from './testkit';
 import { decodeSignedTx1559 } from './tx';
@@ -237,7 +237,7 @@ describe('per-chain scan', () => {
     expect(froms[0]).toBe(16_159_000 + 10_000_000);
   });
 
-  it('migrates 0.2.x state: old payments are Ethereum, the old cursor is reused for Ethereum only', async () => {
+  it('migrates 0.2.x state: old payments are Ethereum, the old cursor is reused for Ethereum only (one unlock moves it to 0.5 keys)', async () => {
     const keys = keysFromSignatureAndPin(signPersonal(TEST_PRIV, keysMessage()), TEST_PIN);
     const old = announce(keys.meta, ETH_HEAD - 30_000);
     const state = {
@@ -248,6 +248,7 @@ describe('per-chain scan', () => {
     };
     const snap = await installSnap({ options: { state } as any });
     mockWallet(snap);
+    await shareAndUnlock(snap, TEST_PIN, 'keep');
     const { calls } = mockChains(snap, {
       '0x1': { head: ETH_HEAD, baseFee: 10n ** 10n, logs: [], balances: { [old.s.stealthAddress.toLowerCase()]: 10n ** 15n } },
       '0x1237': { head: RH_HEAD, baseFee: 1n, logs: [], balances: {} },
@@ -255,13 +256,13 @@ describe('per-chain scan', () => {
       '0x2105': { head: BASE_HEAD, baseFee: 1n, logs: [], balances: {} },
     });
     const home = await snap.onHomePage();
-    expect(text(home.getInterface().content)).toContain(`ethereum: `);
+    expect(text(home.getInterface().content)).toContain(`ethereum, old address: `);
     await home.getInterface().clickElement('scan');
     const ethFroms = calls.filter((x) => x.method === 'eth_getLogs' && x.chain === '0x1').map((x) => parseInt(x.params[0].fromBlock, 16));
     expect(ethFroms[0]).toBe(ETH_HEAD - 9);
     const rhFroms = calls.filter((x) => x.method === 'eth_getLogs' && x.chain === '0x1237').map((x) => parseInt(x.params[0].fromBlock, 16));
     expect(rhFroms[0]).toBe(16_159_000);
-    expect(text(home.getInterface().content)).toContain('ethereum: 0.001 eth');
+    expect(text(home.getInterface().content)).toContain('ethereum, old address: 0.001 eth');
   });
 
   it('same one-time address announced on two chains: two entries, and H3 blocks collecting one into the other', async () => {
@@ -397,11 +398,12 @@ describe('security properties hold across chains', () => {
     await withdrawTo(home, 1);
     await home.getInterface().clickElement('wd-confirm');
     const k = keysFromSignatureAndPin(signPersonal(TEST_PRIV, keysMessage()), TEST_PIN);
+    const k3 = keysV3FromSignatureAndPin(signPersonal(TEST_PRIV, keysMessage()), TEST_PIN);
     const sig = signPersonal(TEST_PRIV, keysMessage()).slice(2).toLowerCase();
     // provider traffic only (what MetaMask would forward to an RPC node). snap_manageState is MetaMask's encrypted snap storage, not the network.
     const wire = text(calls.filter((c) => !c.method.startsWith('snap_')));
     expect(wire).toContain('eth_sendrawtransaction');
-    for (const secret of [TEST_PIN.toLowerCase(), bytesToHex(k.pSpend), bytesToHex(k.pView), sig.slice(0, 64), sig.slice(64, 128)]) expect(wire).not.toContain(secret);
+    for (const secret of [TEST_PIN.toLowerCase(), bytesToHex(k.pSpend), bytesToHex(k.pView), bytesToHex(k3.keys.pSpend), bytesToHex(k3.keys.pView), bytesToHex(k3.pqMaster), sig.slice(0, 64), sig.slice(64, 128)]) expect(wire).not.toContain(secret);
     expect(w.signed.every((m) => !m.includes(TEST_PIN))).toBe(true);
     expect(text(home.getInterface().content)).not.toContain(TEST_PIN.toLowerCase());
     // only provider methods the snap needs; no wallet_addEthereumChain, no eth_sendTransaction, no signing via MetaMask during withdraw

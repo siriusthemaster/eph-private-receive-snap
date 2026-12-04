@@ -5,7 +5,7 @@ import { secp256k1 } from '@noble/curves/secp256k1';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 
-import { keysFromSignatureAndPin, keysMessage, personalHash } from './sigkeys';
+import { keysFromSignatureAndPin, keysMessage, keysV3FromSignatureAndPin, personalHash } from './sigkeys';
 import type { Keys } from './stealth';
 import { ANNOUNCEMENT_TOPIC } from './stealth';
 import { preparePqPayment } from '@ephmoney/stealth-receive/pq';
@@ -46,28 +46,59 @@ export function mockWallet(snap: MockableSnap, opts: WalletOpts = {}): { signed:
   return { signed, account: addressOf(priv) };
 }
 
-/** Answer the unlock dialogs (PIN, repeat PIN) on a pending snap request. */
-export async function answerPins(pending: PendingRequest, pin = TEST_PIN, repeat = pin): Promise<void> {
-  const a = (await pending.getInterface()) as unknown as DialogUi;
-  expect(a.type).toBe('prompt');
-  await a.ok(pin);
-  const b = (await pending.getInterface()) as unknown as DialogUi;
-  expect(b.type).toBe('prompt');
-  await b.ok(repeat);
+type PinUi = { type?: string; content: unknown; typeInField: (n: string, v: string) => Promise<void>; clickElement: (n: string) => Promise<void>; cancel?: () => Promise<void> };
+/** The masked PIN dialog (0.5.0+): a custom dialog with password inputs, submitted with the Continue button. */
+export async function pinDialog(pending: PendingRequest): Promise<PinUi> {
+  const ui = (await pending.getInterface()) as unknown as PinUi;
+  expect(ui.type).toBeUndefined();
+  expect(JSON.stringify(ui.content)).toContain('"name":"pin-submit"');
+  return ui;
+}
+export const hasRepeat = (ui: PinUi) => JSON.stringify(ui.content).includes('"name":"pin2"');
+
+/** Type the PIN (and the repeat field when the dialog has one) and press Continue. */
+export async function enterPin(ui: PinUi, pin = TEST_PIN, repeat = pin): Promise<void> {
+  await ui.typeInField('pin', pin);
+  if (hasRepeat(ui)) await ui.typeInField('pin2', repeat);
+  await ui.clickElement('pin-submit');
 }
 
-/** getMetaAddress with confirm + unlock. Returns the bare 0x meta-address. */
-export async function shareAndUnlock(snap: MockableSnap, pin = TEST_PIN): Promise<string> {
+/** Answer the unlock PIN dialog on a pending snap request. */
+export async function answerPins(pending: PendingRequest, pin = TEST_PIN, repeat = pin): Promise<void> {
+  await enterPin(await pinDialog(pending), pin, repeat);
+}
+
+/** Answer the one-time 0.5 migration dialog (Keep my PIN / Choose a new PIN). */
+export async function answerMigration(pending: PendingRequest, choice: 'keep' | 'new'): Promise<string> {
+  const ui = (await pending.getInterface()) as unknown as PinUi;
+  const text = JSON.stringify(ui.content);
+  expect(text).toContain('Stronger PIN protection');
+  await ui.clickElement(choice === 'keep' ? 'mig-keep' : 'mig-new');
+  return text;
+}
+
+/** Current (key generation 3) keys of an account and PIN, derived independently of the snap. */
+export function currentKeys(pin = TEST_PIN, priv = TEST_PRIV) {
+  return keysV3FromSignatureAndPin(signPersonal(priv, keysMessage()), pin);
+}
+
+/** getMetaAddress with confirm + unlock (and, for state from 0.4.x, the migration choice). Returns the bare 0x meta-address. */
+export async function shareAndUnlock(snap: MockableSnap, pin = TEST_PIN, migrate?: 'keep' | { newPin: string }): Promise<string> {
   const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
   const c = (await p.getInterface()) as unknown as DialogUi;
   expect(c.type).toBe('confirmation');
   await c.ok();
   await answerPins(p, pin);
+  if (migrate === 'keep') await answerMigration(p, 'keep');
+  else if (migrate) {
+    await answerMigration(p, 'new');
+    await answerPins(p, migrate.newPin);
+  }
   const res = (await p) as unknown as { response: { result: { metaAddress: string } } };
   return String(res.response.result.metaAddress).replace('st:eth:', '');
 }
 
-/** Deterministic test keys from a 32-byte seed (used as an independent "stranger"): the seed acts as a wallet key. */
+/** Deterministic test keys from a 32-byte seed (used as an independent "stranger"): the seed acts as a wallet key. Legacy KDF (fast). */
 export function keysFromSeed(seedHex: string): Keys {
   return keysFromSignatureAndPin(signPersonal(hexToBytes(seedHex.replace(/^0x/u, '')), keysMessage()), TEST_PIN);
 }

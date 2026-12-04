@@ -3,6 +3,33 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] (unreleased, not published)
+
+Pre-mainnet hardening from the self-audit (SNAP-1 to SNAP-4). Key generation 3 replaces the PIN stretching, the PIN is typed in a masked field, the snap locks itself when idle, and two optional settings reduce what the RPC behind MetaMask can learn. Manifest permissions are unchanged from 0.4.0.
+
+### Security
+- **Stronger PIN stretching (SNAP-1).** Key generation 3: scrypt N=2^18, r=8, p=1 over the PIN and the canonical signature, domain `eph-private-receive-snap/keys/v3` (versioned tag), then HKDF-SHA256 with the same domain as salt for the scheme 1 spend key, the scheme 1 view key and the ERC-8441 scheme 3 master. A guess costs about 16 times more work and 16 times more memory than before (about 1.0 s against 0.09 s on the test box, 256 MiB). Argon2id was measured and rejected: the pure JavaScript implementation took 2.3 s at 64 MiB with 3 passes. Test vectors were produced by an independent Python implementation (`test-fixtures/kdf-v3-vectors.json`).
+- **Masked PIN (SNAP-4).** The PIN is typed in a custom dialog with a password field (twice for new keys). The old clear-text prompt is gone.
+- **Weak PIN warning.** When new keys are created the snap warns about digits only, fewer than 4 different characters, repeated patterns, keyboard or alphabet runs, common passwords and short lowercase only PINs. The user can still continue after a checkbox. Existing PINs are never blocked.
+- **Idle auto-lock (SNAP-3).** The session is wiped after 5, 15 (default), 60 or 240 minutes without use. Every use extends it. A stale session is also wiped before any key is used, with a note on the home page.
+- **RPC privacy (SNAP-2), two opt-in settings, no new permissions.** "Decoy balance reads" adds up to 3 other people's one-time addresses (taken from public announcements the snap has already seen) to each balance read, in random order. "Manual broadcast" signs a withdrawal and shows the raw transaction and its hash instead of sending it, so it can be sent through a node the user chooses. Fee and nonce reads for a withdrawal still go through MetaMask. This reduces, but does not remove, what the RPC can link. See THREAT_MODEL T33.
+
+### Migration from 0.2.x, 0.3.0 and 0.4.x
+- Funds stay reachable. Generation 2 keys (the old address) come from the same signature and PIN as before, are derived at every unlock and are scanned and withdrawn as before. Payments show as "old address". Nothing is deleted.
+- The first unlock after the update explains the change and offers two choices. "Keep my PIN" gives the new keys the same PIN. "Choose a new PIN" gives only the new keys a new PIN; the old address then needs the old PIN, through "Open old address" on the home page. A copied signature plus your old public address still tests PINs at the old speed, and with a kept PIN that also opens the new keys, so a short or common PIN should be replaced.
+- If the unlock gives keys that do not match the stored old address, the existing "Different keys" confirmation is shown first and payments are cleared only if the user agrees.
+- Sessions from 0.2.x to 0.4.x are dropped on update with a note (payments, cursors and the registry state are kept).
+- You get a new receive address. Share it and register it again (the old registry entry still points at the old address). The registration check shows the old entry as "old address".
+- The signed message is unchanged, so one unlock (two signatures) opens both generations.
+
+### Changed
+- "Add scheme 3" is removed: scheme 3 keys come with every unlock.
+- Home page: settings section (auto-lock, decoys, manual broadcast), "Old address" section, and a Security and privacy text about the RPC.
+
+### Tests
+- New: KDF vectors and parameter pins, generation independence, high-s twin, weak PIN cases, migration (keep, new PIN, cancel, different PIN, fresh restore), auto-lock, settings, decoys, manual broadcast.
+- Existing suites were moved to generation 3 expectations; generation 2 expectations are kept as legacy checks.
+
 ## [0.4.0] (unreleased, not published)
 
 ERC-6538 registry support: publish your receive address once and let anyone look up a receiver by address or ENS name. Receive, scan, withdraw, keys, PIN rules and manifest permissions are unchanged from 0.3.0.

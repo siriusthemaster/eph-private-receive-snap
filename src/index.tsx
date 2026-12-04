@@ -11,10 +11,13 @@ import {
   Banner,
   Box,
   Button,
+  Checkbox,
+  Container,
   Copyable,
   Divider,
   Dropdown,
   Field,
+  Footer,
   Form,
   Heading,
   Input,
@@ -39,9 +42,11 @@ import {
 } from './stealth';
 import { secp256k1 } from '@noble/curves/secp256k1';
 import { signTx1559 } from './tx';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils';
+import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
+import { keccak_256 } from '@noble/hashes/sha3';
 import { ignoreErrors, safeMessage } from './uisafe';
-import { MIN_PIN, deriveWithChecks, keysFromStored, pinProblem, storedKeyMaterial } from './sigkeys';
+import { KEY_GEN, MIN_PIN, deriveWithChecks, keysFromStored, keysV3FromSignatureAndPin, pinProblem, storedKeyMaterial, weakPinReason } from './sigkeys';
+import type { Keys } from './stealth';
 import {
   ERC20_DECIMALS,
   ETH_TRANSFER_GAS,
@@ -107,6 +112,8 @@ type Found = {
   scheme?: 3;
   /** scheme 3 only: the announcement, to re-derive the one-time key at withdrawal (public data, no secret). */
   pqLog?: { topics: string[]; data: string };
+  /** Key generation that opens this payment. 3 = 0.5.0+ keys. Missing = 2 (keys of 0.2.1 to 0.4.x, the "old address"). */
+  gen?: 2 | 3;
 };
 type Pending = {
   index: number;
@@ -129,14 +136,33 @@ type Pending = {
     checks: Check[];
   };
 };
-/** pqMaster (0.3.0+): 32-byte ERC-8441 scheme 3 keygen master, own scrypt domain. Missing on sessions unlocked by 0.2.x. */
-type SigKeys = { version: 2; account: string; meta: string; pSpend: string; pView: string; pqMaster?: string };
+/** One key generation: scheme 1 keys and the 32-byte ERC-8441 scheme 3 keygen master (derived key material only). */
+type KeySet = { meta: string; pSpend: string; pView: string; pqMaster?: string };
+/**
+ * Unlocked session (0.5.0+). Top level = key generation 3 (the current address). legacy = generation 2 keys (0.2.1 to 0.4.x), kept
+ * so old payments stay scannable and withdrawable; null when the old address uses a different PIN and was not opened yet.
+ * lastUsed drives the idle auto-lock. Never the PIN, never the signature.
+ */
+type SigKeys = { version: 3; account: string; meta: string; pSpend: string; pView: string; pqMaster: string; legacy?: KeySet | null; lastUsed?: number };
+type Settings = { autoLockMin?: number; decoys?: boolean; manualBroadcast?: boolean };
 type UnlockTrace = { step: 'account' | 'pin' | 'sign' | 'derive'; at: number };
 type ChainScan = { lastBlock: number | null; span?: number };
 /** lastBlock is the Ethereum cursor (kept in sync with scans['1'] so a 0.2.x downgrade does not rescan). scans holds one cursor per chain id. */
-type State = { sigKeys?: SigKeys | null; unlockNote?: string | null; unlockTrace?: UnlockTrace | null; lastMeta?: string; lastBlock: number | null; scans?: Record<string, ChainScan>; found: Found[]; link?: string; linkChain?: string; scanChain?: string; destinations?: string[]; pending?: Pending | null; lookup?: LookupResult | null; lookupChain?: string; regCheck?: RegCheck | null; regChain?: string };
+type State = {
+  /** 3 once lastMeta is a generation 3 address. Missing = lastMeta (if any) came from 0.2.1 to 0.4.x. */
+  keyGen?: 3;
+  /** Scheme 1 address of the generation 2 keys of this user (the old address). Public data. */
+  legacyMeta?: string | null;
+  /** The old address opens with a different PIN than the current one (the user chose a new PIN at migration). */
+  legacySeparatePin?: boolean;
+  /** When the 0.5 migration happened and whether a new PIN was chosen. No secret. */
+  migration?: { at: number; newPin: boolean } | null;
+  settings?: Settings;
+  /** Scheme 1 one-time addresses of other people's payments seen while scanning, per chain id: decoys for balance reads. Public data. */
+  decoyPool?: Record<string, string[]>;
+  sigKeys?: SigKeys | { version: number } | null; unlockNote?: string | null; unlockTrace?: UnlockTrace | null; lastMeta?: string; lastBlock: number | null; scans?: Record<string, ChainScan>; found: Found[]; link?: string; linkChain?: string; scanChain?: string; destinations?: string[]; pending?: Pending | null; lookup?: LookupResult | null; lookupChain?: string; regCheck?: RegCheck | null; regChain?: string };
 /** Result of "Check my registration" (public data only). */
-type RegCheck = { chainId: number; chain: string; account: string; scheme1: 'registered' | 'different' | 'none' | 'invalid'; commitment?: 'registered' | 'different' | 'none'; at: number };
+type RegCheck = { chainId: number; chain: string; account: string; scheme1: 'registered' | 'legacy' | 'different' | 'none' | 'invalid'; commitment?: 'registered' | 'legacy' | 'different' | 'none'; at: number };
 
 export class LockedError extends Error {
   constructor() {
@@ -144,98 +170,297 @@ export class LockedError extends Error {
   }
 }
 
-/** Keys of the unlocked session, or null when locked. Only derived key material is stored (encrypted snap state). Never the PIN, never the signature. */
-async function loadKeys() {
+export const AUTO_LOCK_DEFAULT_MIN = 15;
+export const AUTO_LOCK_CHOICES = [5, 15, 60, 240] as const;
+const autoLockMin = (st: State) => {
+  const m = Number(st.settings?.autoLockMin);
+  return (AUTO_LOCK_CHOICES as readonly number[]).includes(m) ? m : AUTO_LOCK_DEFAULT_MIN;
+};
+const isSession = (x: State['sigKeys']): x is SigKeys => {
+  const k = x as SigKeys | null | undefined;
+  return Boolean(k && k.version === 3 && k.pSpend && k.pView && k.pqMaster && k.meta);
+};
+
+/** Wipe the session keys from state (the caller saves). Payments, cursors and settings stay. */
+function clearSession(st: State, note: string | null = null) {
+  st.sigKeys = null;
+  st.pending = null;
+  st.unlockNote = note;
+  st.unlockTrace = null;
+}
+
+/**
+ * The unlocked session, or null when locked. Sessions from older versions (0.2.x to 0.4.x) are dropped: the next unlock migrates
+ * them to key generation 3. Idle auto-lock: if the session was not used for the chosen number of minutes, it is wiped here, before
+ * any key is used. Every use moves lastUsed forward.
+ */
+async function loadSession(): Promise<{ st: State; sk: SigKeys } | null> {
   const st = await getState();
   if (!st.sigKeys) return null;
-  if (st.sigKeys.version !== 2 || !st.sigKeys.pSpend || !st.sigKeys.pView) {
-    // Pre-0.2.1 state held a signature over a PIN-containing message. Drop it; keep lastMeta so the typo warning still fires.
-    st.sigKeys = null;
+  if (!isSession(st.sigKeys)) {
+    // Older session (0.2.x to 0.4.x key format). Drop it; lastMeta, payments and cursors stay, so the next unlock can migrate.
+    clearSession(st, st.sigKeys.version === 2 ? 'Version 0.5 needs one new unlock to move to the stronger PIN protection. Your payments are kept.' : null);
     await setState(st);
     return null;
   }
-  return keysFromStored(st.sigKeys.pSpend, st.sigKeys.pView);
+  const sk = st.sigKeys;
+  const now = Date.now();
+  const limit = autoLockMin(st) * 60_000;
+  if (typeof sk.lastUsed !== 'number' || now - sk.lastUsed > limit || sk.lastUsed > now + 60_000) {
+    clearSession(st, `Locked after ${autoLockMin(st)} minutes without use. Unlock again with your account and PIN.`);
+    await setState(st);
+    return null;
+  }
+  sk.lastUsed = now;
+  await setState(st);
+  return { st, sk };
 }
 
-async function askPin(title: string, body: string, error?: string) {
-  const v = await snap.request({
-    method: 'snap_dialog',
-    params: {
-      type: 'prompt',
-      content: (
-        <Box>
-          <Heading>{title}</Heading>
-          <Text>{body}</Text>
-          {error ? <Banner title="Try again" severity="warning"><Text>{error}</Text></Banner> : null}
-        </Box>
-      ),
-      placeholder: `PIN (${MIN_PIN}+ characters)`,
-    },
-  });
+/** Current (generation 3) scheme 1 keys of the unlocked session, or null when locked. */
+async function loadKeys(): Promise<Keys | null> {
+  const s = await loadSession();
+  return s ? keysFromStored(s.sk.pSpend, s.sk.pView) : null;
+}
+
+/** All scheme 1 key sets of the session that can scan and spend: generation 3, then the old address if it is open. */
+function scheme1Sets(sk: SigKeys): { gen: 2 | 3; keys: Keys }[] {
+  const out: { gen: 2 | 3; keys: Keys }[] = [{ gen: 3, keys: keysFromStored(sk.pSpend, sk.pView) }];
+  if (sk.legacy) out.push({ gen: 2, keys: keysFromStored(sk.legacy.pSpend, sk.legacy.pView) });
+  return out;
+}
+function pqSets(sk: SigKeys): { gen: 2 | 3; k: SnapPqKeys }[] {
+  const out: { gen: 2 | 3; k: SnapPqKeys }[] = [{ gen: 3, k: pqKeysFromMaster(sk.pqMaster) }];
+  if (sk.legacy?.pqMaster) out.push({ gen: 2, k: pqKeysFromMaster(sk.legacy.pqMaster) });
+  return out;
+}
+
+type PinMode = 'setup' | 'unlock' | 'new' | 'old';
+const PIN_TWICE: Record<PinMode, boolean> = { setup: true, unlock: false, new: true, old: false };
+const PIN_TITLE: Record<PinMode, string> = {
+  setup: 'Choose your PIN',
+  unlock: 'Enter your PIN',
+  new: 'Choose a new PIN for your new keys',
+  old: 'Enter your old PIN',
+};
+const PIN_BODY: Record<PinMode, string> = {
+  setup: `Your PIN never appears in the message you sign. It is combined with the signature only inside this snap, so a copied signature alone cannot open your keys. Use at least ${MIN_PIN} characters that are not a word, a name or a sequence, and write the PIN down. With the same account and PIN you can restore on any device. If you lose the PIN, payments received here cannot be opened.`,
+  unlock: 'Your PIN never appears in the message you sign. It is combined with the signature only inside this snap.',
+  new: `This PIN opens only your new keys. Your old address keeps opening with your old PIN (press Open old address on the home page when you need it). Use at least ${MIN_PIN} characters that are not a word, a name or a sequence, and write it down.`,
+  old: 'This is the PIN you used before version 0.5. It opens your old address so its payments can be scanned and withdrawn.',
+};
+
+export function pinUi(mode: PinMode, error?: string, weak?: string) {
+  const twice = PIN_TWICE[mode];
+  const clear = error ? '' : undefined;
+  return (
+    <Container>
+      <Box>
+        <Heading>{PIN_TITLE[mode]}</Heading>
+        <Text>{PIN_BODY[mode]}</Text>
+        <Form name="pin-form">
+          <Field label="PIN">
+            <Input name="pin" type="password" placeholder={`${MIN_PIN}+ characters`} value={clear} />
+          </Field>
+          {twice ? (
+            <Field label="Repeat PIN">
+              <Input name="pin2" type="password" placeholder="Type the same PIN again" value={clear} />
+            </Field>
+          ) : null}
+          {weak ? (
+            <Field label="Easy to guess">
+              <Checkbox name="weakOk" label="I understand the risk, use this PIN anyway" />
+            </Field>
+          ) : null}
+        </Form>
+        {error ? <Banner title="Try again" severity="warning"><Text>{error}</Text></Banner> : null}
+        {weak ? (
+          <Banner title="This PIN is easy to guess" severity="danger">
+            <Text>{`${weak} If a site ever tricks you into signing the unlock message, someone could guess this PIN and take your payments. Choose a longer PIN, or tick the box to keep it.`}</Text>
+          </Banner>
+        ) : null}
+      </Box>
+      <Footer>
+        <Button name="pin-submit" type="submit" form="pin-form">Continue</Button>
+      </Footer>
+    </Container>
+  );
+}
+
+/** PIN in a custom dialog with a masked input (0.5.0+). Validation happens in onUserInput; the dialog resolves with the PIN or null. */
+async function askPin(mode: PinMode): Promise<string> {
+  const id = (await snap.request({ method: 'snap_createInterface', params: { ui: pinUi(mode), context: { kind: 'pin', mode } } })) as string;
+  const v = await snap.request({ method: 'snap_dialog', params: { id } } as any);
   if (typeof v !== 'string') throw new UserRejectedRequestError();
   return v;
 }
 
 /**
- * Unlock: the user picks an account and types a PIN twice, MetaMask asks for the same fixed message
+ * Check the submitted PIN form of dialog `id`: show the problem in the dialog, or resolve the dialog with the PIN. Only the form
+ * submit event is handled (the footer button sends a click and a submit; Enter in a field sends only the submit).
+ */
+async function submitPin(id: string, mode: PinMode, value: unknown) {
+  const v = (value ?? {}) as { pin?: unknown; pin2?: unknown; weakOk?: unknown };
+  const pin = typeof v.pin === 'string' ? v.pin : '';
+  const update = (ui: JSX.Element) => snap.request({ method: 'snap_updateInterface', params: { id, ui } });
+  const problem = pinProblem(pin);
+  if (problem) return update(pinUi(mode, problem));
+  if (PIN_TWICE[mode]) {
+    if (v.pin2 !== pin) return update(pinUi(mode, 'The two PINs did not match.'));
+    const weak = weakPinReason(pin);
+    if (weak && v.weakOk !== true) return update(pinUi(mode, undefined, weak));
+  }
+  return snap.request({ method: 'snap_resolveInterface', params: { id, value: pin } });
+}
+
+export function migrationUi() {
+  return (
+    <Container>
+      <Box>
+        <Heading>Stronger PIN protection</Heading>
+        <Text>Version 0.5 checks your PIN with a much slower function (scrypt with N = 2^18 instead of 2^14). If a site ever tricks you into signing the unlock message, each PIN guess now costs about 16 times more work and memory.</Text>
+        <Text>Your keys change, so you get a new private receive address. Your old address keeps working: this snap still scans it, and you can withdraw its payments as before. Share the new address from now on and register it again in the registry.</Text>
+        <Banner title="Your old address keeps the old protection" severity="warning">
+          <Text>If you keep your PIN, a copied signature plus your old address still lets someone test PINs at the old speed, and that also opens the new keys. If your PIN is short or common, choose a new PIN for the new keys and withdraw old payments soon.</Text>
+        </Banner>
+      </Box>
+      <Footer>
+        <Button name="mig-keep">Keep my PIN</Button>
+        <Button name="mig-new">Choose a new PIN</Button>
+      </Footer>
+    </Container>
+  );
+}
+
+async function askMigration(): Promise<'keep' | 'new'> {
+  const id = (await snap.request({ method: 'snap_createInterface', params: { ui: migrationUi(), context: { kind: 'mig' } } })) as string;
+  const v = await snap.request({ method: 'snap_dialog', params: { id } } as any);
+  if (v !== 'keep' && v !== 'new') throw new UserRejectedRequestError();
+  return v;
+}
+
+async function confirmDifferentKeys() {
+  const ok = await snap.request({
+    method: 'snap_dialog',
+    params: {
+      type: 'confirmation',
+      content: (
+        <Box>
+          <Heading>Different keys than last time</Heading>
+          <Text>This account and PIN open a different private receive address than the one used before on this device. If you mistyped the PIN or picked another account, cancel and try again.</Text>
+          <Text>Continue only if you want to start with new keys. Payments sent to the old address stay on-chain and open again with the old account and PIN.</Text>
+        </Box>
+      ),
+    },
+  });
+  if (!ok) throw new UserRejectedRequestError();
+}
+
+const hex = (b: Uint8Array) => `0x${bytesToHex(b)}`;
+
+async function accountAndSigner() {
+  const accounts = (await ethereum.request({ method: 'eth_requestAccounts' })) as string[];
+  const account = accounts?.[0];
+  if (!account || !isAddress(account)) throw new Error('No account was shared with the snap.');
+  const sign = async (m: string) =>
+    (await ethereum.request({ method: 'personal_sign', params: [`0x${bytesToHex(utf8ToBytes(m))}`, account] })) as string;
+  return { account, sign };
+}
+
+/**
+ * Unlock: the user picks an account and types the PIN (masked, twice for new keys), MetaMask asks for the same fixed message
  * twice (determinism check), and the snap combines the signature with the PIN locally. No snap_getEntropy.
+ * Key generation 3 (strong scrypt) is the current address. Generation 2 (the 0.2.1 to 0.4.x keys) comes from the same signature
+ * and PIN and is kept as the old address, so earlier payments stay reachable. State from 0.4.x is migrated here, once.
  * Progress is written to state (step only, no secrets) instead of updating the popup: the popup can be closed by MetaMask at any point.
  */
 async function unlock() {
   await markUnlock('account', null);
-  const accounts = (await ethereum.request({ method: 'eth_requestAccounts' })) as string[];
-  const account = accounts?.[0];
-  if (!account || !isAddress(account)) throw new Error('No account was shared with the snap.');
-  const body = 'Your PIN never appears in the message you sign. It is combined with the signature only inside this snap, so a copied signature alone cannot open your keys. Write the PIN down. With the same account and PIN you can restore on any device. If you lose the PIN, payments received here cannot be opened.';
+  const { account, sign } = await accountAndSigner();
+  const before = await getState();
+  const fresh = !before.lastMeta;
   await markUnlock('pin');
-  let pin = '';
-  let error: string | undefined;
-  for (let tries = 0; ; tries++) {
-    if (tries >= 3) throw new Error(error ?? 'PIN not accepted.');
-    pin = await askPin('Enter your PIN', body, error);
-    error = pinProblem(pin) ?? undefined;
-    if (error) continue;
-    const again = await askPin('Repeat your PIN', 'Type the same PIN again to rule out a typo.');
-    if (again !== pin) {
-      error = 'The two PINs did not match.';
-      continue;
-    }
-    break;
-  }
+  const pin = await askPin(fresh ? 'setup' : 'unlock');
   await markUnlock('sign');
-  const sign = async (m: string) =>
-    (await ethereum.request({ method: 'personal_sign', params: [`0x${bytesToHex(utf8ToBytes(m))}`, account] })) as string;
-  const { keys, signature } = await deriveWithChecks(sign, account, pin);
-  // Scheme 3 comes from the same signature and PIN through its own KDF domain. The signature is not stored.
-  const pqMaster = `0x${bytesToHex(pqMasterFromSignatureAndPin(signature, pin))}`;
+  const { keys: legacy, signature } = await deriveWithChecks(sign, account, pin);
+  await markUnlock('derive');
+  // Generation 2 scheme 3 master: same signature and PIN through the legacy scheme 3 domain. The signature is not stored.
+  const legacySet: KeySet = { meta: legacy.meta, ...storedKeyMaterial(legacy), pqMaster: hex(pqMasterFromSignatureAndPin(signature, pin)) };
+  let cur = keysV3FromSignatureAndPin(signature, pin);
   const st = await getState();
-  if (st.lastMeta && st.lastMeta !== keys.meta) {
-    const ok = await snap.request({
-      method: 'snap_dialog',
-      params: {
-        type: 'confirmation',
-        content: (
-          <Box>
-            <Heading>Different keys than last time</Heading>
-            <Text>This account and PIN open a different private receive address than the one used before on this device. If you mistyped the PIN or picked another account, cancel and try again.</Text>
-            <Text>Continue only if you want to start with new keys. Payments sent to the old address stay on-chain and open again with the old account and PIN.</Text>
-          </Box>
-        ),
-      },
-    });
-    if (!ok) throw new UserRejectedRequestError();
+  let keepLegacy = true;
+  const resetPayments = () => {
     st.found = [];
     st.lastBlock = null;
     st.scans = {};
     st.link = undefined;
     st.pending = null;
+    st.regCheck = null;
+  };
+  if (st.lastMeta && st.keyGen !== KEY_GEN) {
+    // First unlock after an update from 0.2.1 to 0.4.x: lastMeta is a generation 2 address.
+    if (st.lastMeta === legacy.meta) {
+      const choice = await askMigration();
+      let newPin = false;
+      if (choice === 'new') {
+        const pin2 = await askPin('new');
+        if (pin2 !== pin) {
+          cur.pqMaster.fill(0);
+          cur = keysV3FromSignatureAndPin(signature, pin2);
+          newPin = true;
+        }
+      }
+      st.migration = { at: Date.now(), newPin };
+      st.legacySeparatePin = newPin;
+    } else {
+      await confirmDifferentKeys();
+      resetPayments();
+      st.migration = null;
+      st.legacySeparatePin = false;
+    }
+    st.legacyMeta = legacy.meta;
+  } else if (st.lastMeta) {
+    if (st.lastMeta !== cur.keys.meta) {
+      if (st.legacySeparatePin && st.legacyMeta === legacy.meta) {
+        throw new Error('This is your old PIN. It opens only your old address. Unlock with your new PIN, then press Open old address.');
+      }
+      await confirmDifferentKeys();
+      resetPayments();
+      st.migration = null;
+      st.legacySeparatePin = false;
+      st.legacyMeta = legacy.meta;
+    } else if (st.legacySeparatePin) {
+      keepLegacy = false; // the old address needs the old PIN (Open old address)
+    } else {
+      st.legacyMeta = legacy.meta;
+    }
+  } else {
+    st.legacyMeta = legacy.meta;
+    st.legacySeparatePin = false;
   }
-  st.sigKeys = { version: 2, account, meta: keys.meta, ...storedKeyMaterial(keys), pqMaster };
+  st.sigKeys = { version: 3, account, meta: cur.keys.meta, ...storedKeyMaterial(cur.keys), pqMaster: hex(cur.pqMaster), legacy: keepLegacy ? legacySet : null, lastUsed: Date.now() };
+  cur.pqMaster.fill(0);
+  st.keyGen = KEY_GEN;
   st.unlockNote = null;
   st.unlockTrace = null;
-  st.lastMeta = keys.meta;
+  st.lastMeta = cur.keys.meta;
   await setState(st);
-  return keys;
+  return cur.keys;
+}
+
+/** Open the old address when it uses a different PIN than the current keys (chosen at migration). Same account, two signatures. */
+async function unlockLegacy() {
+  const sess = await loadSession();
+  if (!sess) throw new LockedError();
+  if (!sess.st.legacyMeta) throw new Error('There is no old address on this device.');
+  const { account, sign } = await accountAndSigner();
+  if (account.toLowerCase() !== sess.sk.account.toLowerCase()) throw new Error('Pick the same account as for your current keys.');
+  const pin = await askPin('old');
+  const { keys: legacy, signature } = await deriveWithChecks(sign, account, pin);
+  const st = await getState();
+  if (!isSession(st.sigKeys)) throw new LockedError();
+  if (legacy.meta !== st.legacyMeta) throw new Error('This PIN does not open your old address. Nothing was changed.');
+  st.sigKeys.legacy = { meta: legacy.meta, ...storedKeyMaterial(legacy), pqMaster: hex(pqMasterFromSignatureAndPin(signature, pin)) };
+  await setState(st);
 }
 
 async function getKeys() {
@@ -249,14 +474,13 @@ async function getKeys() {
   }
 }
 
-/** Scheme 3 keys of the unlocked session, or null (locked, or unlocked by 0.2.x before scheme 3 existed). */
+/** Current (generation 3) scheme 3 keys of the unlocked session, or null when locked. */
 async function loadPqKeys(): Promise<SnapPqKeys | null> {
-  if (!(await loadKeys())) return null;
-  const st = await getState();
-  return st.sigKeys?.pqMaster ? pqKeysFromMaster(st.sigKeys.pqMaster) : null;
+  const s = await loadSession();
+  return s ? pqKeysFromMaster(s.sk.pqMaster) : null;
 }
 
-/** Scheme 3 keys, unlocking (again) when needed. A 0.2.x session has no scheme 3 master, so it asks for the PIN once more. */
+/** Scheme 3 keys, unlocking when needed. */
 async function getPqKeys(): Promise<SnapPqKeys> {
   const have = await loadPqKeys();
   if (have) return have;
@@ -273,10 +497,7 @@ async function getPqKeys(): Promise<SnapPqKeys> {
 
 async function lock() {
   const st = await getState();
-  st.sigKeys = null;
-  st.pending = null;
-  st.unlockNote = null;
-  st.unlockTrace = null;
+  clearSession(st);
   await setState(st);
 }
 
@@ -394,19 +615,22 @@ export async function lookupRegistry(query: unknown, chainKey: unknown): Promise
 
 /** Is this session's scheme 1 address (and, on Sepolia, its scheme 3 commitment) registered for the account the keys come from? */
 async function checkOwnRegistration(chainKey: unknown): Promise<RegCheck> {
-  const keys = await loadKeys();
-  if (!keys) throw new LockedError();
-  const st = await getState();
-  const account = st.sigKeys?.account;
-  if (!account) throw new Error('No account in this session. Lock and unlock again.');
+  const sess = await loadSession();
+  if (!sess) throw new LockedError();
+  const { st, sk } = sess;
+  const account = sk.account;
   const c = registryChainByKey(chainKey) ?? DEFAULT_CHAIN;
   await useChain(c);
   await requireRegistry(c);
-  const r: RegCheck = { chainId: c.id, chain: c.name, account, scheme1: ownStatus(decodeScheme1(await ethCall(metaOfCall(account, 1))), keys.meta), at: Date.now() };
-  if (c.id === SEPOLIA.id && st.sigKeys?.pqMaster) {
-    const mine = pqKeysFromMaster(st.sigKeys.pqMaster).commitment.toLowerCase();
+  const entry = decodeScheme1(await ethCall(metaOfCall(account, 1)));
+  let scheme1: RegCheck['scheme1'] = ownStatus(entry, sk.meta);
+  if (scheme1 === 'different' && st.legacyMeta && ownStatus(entry, st.legacyMeta) === 'registered') scheme1 = 'legacy';
+  const r: RegCheck = { chainId: c.id, chain: c.name, account, scheme1, at: Date.now() };
+  if (c.id === SEPOLIA.id) {
+    const mine = pqKeysFromMaster(sk.pqMaster).commitment.toLowerCase();
+    const old = sk.legacy?.pqMaster ? pqKeysFromMaster(sk.legacy.pqMaster).commitment.toLowerCase() : null;
     const v = await bestEffort(async () => decodeCommitment(await ethCall(commitmentOfCall(PQ_REGISTRY, account))), null);
-    r.commitment = !v ? 'none' : v.toLowerCase() === mine ? 'registered' : 'different';
+    r.commitment = !v ? 'none' : v.toLowerCase() === mine ? 'registered' : v.toLowerCase() === old ? 'legacy' : 'different';
   }
   return r;
 }
@@ -424,7 +648,10 @@ const sameFound = (a: Found, chainId: number, addr: string) => (a.chainId ?? 1) 
 export type ChainScanResult = { chain: string; checked: number; upToBlock: number | null; head: number | null; done: boolean; error?: string };
 
 /** Scan one chain from its own cursor. Progress is saved after every page, so a rate limit or a closed popup resumes where it stopped. */
-async function scanChain(keys: NonNullable<Awaited<ReturnType<typeof loadKeys>>>, c: ChainCfg): Promise<ChainScanResult> {
+export const DECOY_POOL_MAX = 64;
+export const DECOYS_PER_READ = 3;
+
+async function scanChain(sets: { gen: 2 | 3; keys: Keys }[], c: ChainCfg): Promise<ChainScanResult> {
   await useChain(c);
   const head = parseInt(await rpc('eth_blockNumber'), 16);
   const state = await getState();
@@ -454,10 +681,17 @@ async function scanChain(keys: NonNullable<Awaited<ReturnType<typeof loadKeys>>>
       const a = decodeAnnouncementLog(log);
       if (!a) continue;
       checked += 1;
-      const mine = checkAnnouncement(keys, a.ephemeralPublicKey, a.viewTag, a.stealthAddress);
-      if (mine && !state.found.some((f) => sameFound(f, c.id, mine))) {
-        state.found.push({ chainId: c.id, stealthAddress: mine, ephemeralPublicKey: a.ephemeralPublicKey, token: a.token, blockNumber: a.blockNumber, txHash: a.txHash, caller: a.caller });
+      let hit = false;
+      for (const set of sets) {
+        const mine = checkAnnouncement(set.keys, a.ephemeralPublicKey, a.viewTag, a.stealthAddress);
+        if (!mine) continue;
+        hit = true;
+        if (!state.found.some((f) => sameFound(f, c.id, mine))) {
+          state.found.push({ chainId: c.id, gen: set.gen, stealthAddress: mine, ephemeralPublicKey: a.ephemeralPublicKey, token: a.token, blockNumber: a.blockNumber, txHash: a.txHash, caller: a.caller });
+        }
+        break;
       }
+      if (!hit) addDecoy(state, c.id, a.stealthAddress);
     }
     cur.lastBlock = to;
     if (c.id === 1) state.lastBlock = to;
@@ -466,21 +700,22 @@ async function scanChain(keys: NonNullable<Awaited<ReturnType<typeof loadKeys>>>
     await setState(state);
     if (c.pauseMs && from <= head && chunks < MAX_CHUNKS_PER_SCAN) await new Promise((r) => setTimeout(r, c.pauseMs));
   }
-  for (const f of state.found) if (chainOf(f).id === c.id) await refreshBalances(f);
+  await refreshMany(state, c, state.found.filter((f) => chainOf(f).id === c.id));
   await setState(state);
   return { chain: c.name, checked, upToBlock: cur.lastBlock, head, done: (cur.lastBlock ?? -1) >= head, error };
 }
 
 /** Scan new ERC-5564 announcements on the chosen chains (default all four), keep the ones that are ours, refresh balances. */
 export async function scan(only?: string) {
-  const keys = await loadKeys();
-  if (!keys) throw new LockedError();
+  const sess = await loadSession();
+  if (!sess) throw new LockedError();
+  const sets = scheme1Sets(sess.sk);
   const one = only && only !== 'all' ? chainByKey(only) : undefined;
   const targets = one ? [one] : [...CHAINS];
   const results: ChainScanResult[] = [];
   for (const c of targets) {
     try {
-      results.push(await scanChain(keys, c));
+      results.push(await scanChain(sets, c));
     } catch (e) {
       if (e instanceof LockedError) throw e;
       results.push({ chain: c.name, checked: 0, upToBlock: null, head: null, done: false, error: e instanceof ChainUnavailableError ? e.message : `${c.name}: ${safeMessage(e)}` });
@@ -492,7 +727,7 @@ export async function scan(only?: string) {
 }
 
 /** Scan schemeId 3 announcements on one network (Sepolia by default). Same paging, cursor and resume rules as scheme 1. */
-async function scanPqChain(k: SnapPqKeys, c: ChainCfg): Promise<ChainScanResult> {
+async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): Promise<ChainScanResult> {
   await useChain(c);
   const head = parseInt(await rpc('eth_blockNumber'), 16);
   const state = await getState();
@@ -518,25 +753,28 @@ async function scanPqChain(k: SnapPqKeys, c: ChainCfg): Promise<ChainScanResult>
       error = isRateLimit(e) ? `${c.name} RPC is rate limiting. Progress is kept, press Scan again in a minute.` : `${c.name}: ${safeMessage(e)}`;
       break;
     }
-    const r = scanPq(k, logs ?? []);
-    checked += r.checked;
-    for (const m of r.found) {
-      if (state.found.some((f) => sameFound(f, c.id, m.stealthAddress))) continue;
-      state.found.push({ chainId: c.id, scheme: PQ_SCHEME_ID, stealthAddress: m.stealthAddress, ephemeralPublicKey: '', token: m.token, blockNumber: m.blockNumber, txHash: m.txHash, caller: m.caller, pqLog: m.pqLog });
+    for (const [i, set] of sets.entries()) {
+      const r = scanPq(set.k, logs ?? []);
+      if (i === 0) checked += r.checked;
+      for (const m of r.found) {
+        if (state.found.some((f) => sameFound(f, c.id, m.stealthAddress))) continue;
+        state.found.push({ chainId: c.id, gen: set.gen, scheme: PQ_SCHEME_ID, stealthAddress: m.stealthAddress, ephemeralPublicKey: '', token: m.token, blockNumber: m.blockNumber, txHash: m.txHash, caller: m.caller, pqLog: m.pqLog });
+      }
     }
     cur.lastBlock = to;
     from = to + 1;
     chunks += 1;
     await setState(state);
   }
-  for (const f of state.found) if (chainOf(f).id === c.id) await refreshBalances(f);
+  await refreshMany(state, c, state.found.filter((f) => chainOf(f).id === c.id));
   await setState(state);
   return { chain: `${c.name} (scheme 3)`, checked, upToBlock: cur.lastBlock, head, done: (cur.lastBlock ?? -1) >= head, error };
 }
 
 export async function scanPqAll() {
-  const k = await loadPqKeys();
-  if (!k) throw new LockedError();
+  const sess = await loadSession();
+  if (!sess) throw new LockedError();
+  const k = pqSets(sess.sk);
   const results: ChainScanResult[] = [];
   for (const c of PQ_CHAINS) {
     try {
@@ -553,6 +791,55 @@ export function scanNote(r: Awaited<ReturnType<typeof scan>>) {
   return r.results
     .map((x) => (x.error ? x.error : `${x.chain}: checked ${x.checked} announcements up to block ${x.upToBlock}.${x.done ? '' : ' More blocks left, press Scan again.'}`))
     .join(' ');
+}
+
+/** Remember another person's one-time address (public, from an Announcement) as a decoy for later balance reads. */
+function addDecoy(state: State, chainId: number, addr: string) {
+  if (!state.settings?.decoys || !isAddress(addr)) return;
+  const pool = (state.decoyPool = state.decoyPool ?? {});
+  const k = String(chainId);
+  const list = pool[k] ?? [];
+  if (list.some((x) => x.toLowerCase() === addr.toLowerCase())) return;
+  list.push(addr);
+  pool[k] = list.slice(-DECOY_POOL_MAX);
+}
+
+/** Uniform random index below n from WebCrypto (no secret depends on it, it only hides which reads are ours). */
+function randomBelow(n: number) {
+  const b = new Uint32Array(1);
+  crypto.getRandomValues(b);
+  return (b[0] as number) % n;
+}
+
+/** Up to `count` decoy addresses for chain c, none of them ours. */
+export function pickDecoys(pool: string[] | undefined, own: string[], count: number): string[] {
+  const mine = new Set(own.map((a) => a.toLowerCase()));
+  const left = (pool ?? []).filter((a) => !mine.has(a.toLowerCase()));
+  const out: string[] = [];
+  while (out.length < count && left.length) out.push(left.splice(randomBelow(left.length), 1)[0] as string);
+  return out;
+}
+
+/**
+ * Refresh balances of our payments on chain c (the caller has switched to it). With decoy reads on (Settings), the same
+ * eth_getBalance call is also made for other people's one-time addresses, in random order, so the RPC cannot tell from the
+ * balance reads alone which addresses are ours. Decoy results are thrown away.
+ */
+async function refreshMany(state: State, c: ChainCfg, list: Found[]) {
+  if (!state.settings?.decoys || list.length === 0) {
+    for (const f of list) await refreshBalances(f);
+    return;
+  }
+  const decoys = pickDecoys(state.decoyPool?.[String(c.id)], state.found.map((f) => f.stealthAddress), DECOYS_PER_READ * list.length);
+  const jobs: (Found | string)[] = [...list, ...decoys];
+  for (let i = jobs.length - 1; i > 0; i--) {
+    const j = randomBelow(i + 1);
+    [jobs[i], jobs[j]] = [jobs[j] as Found | string, jobs[i] as Found | string];
+  }
+  for (const job of jobs) {
+    if (typeof job === 'string') await bestEffort(() => rpc('eth_getBalance', [job, 'latest']), null);
+    else await refreshBalances(job);
+  }
 }
 
 /** Balances of one found address. The caller must have switched to the payment's chain (useChain). */
@@ -576,7 +863,7 @@ async function refreshBalances(f: Found) {
   }
 }
 
-const netLabel = (f: Found) => `${chainOf(f).name}${f.scheme === PQ_SCHEME_ID ? ' (scheme 3)' : ''}`;
+const netLabel = (f: Found) => `${chainOf(f).name}${f.scheme === PQ_SCHEME_ID ? ' (scheme 3)' : ''}${(f.gen ?? 2) === 2 ? ', old address' : ''}`;
 
 function rowLabel(f: Found) {
   const eth = formatEth(f.balanceWei ?? '0');
@@ -652,6 +939,20 @@ function reviewUi(f: Found, p: Pending) {
   );
 }
 
+function signedOnlyUi(f: Found, hash: string, raw: string) {
+  return (
+    <Box>
+      <Heading>Signed, not sent</Heading>
+      <Text>{`Manual broadcast is on, so this snap did not send the withdrawal from ${f.stealthAddress.slice(0, 8)}... through MetaMask's RPC. Copy the signed transaction and broadcast it from a node or network connection of your choice. It is valid only on ${chainOf(f).name} and only until another transaction from this address uses the same nonce.`}</Text>
+      <Text>Signed transaction</Text>
+      <Copyable value={raw} />
+      <Text>Transaction hash (to find it on the explorer after you broadcast it)</Text>
+      <Copyable value={hash} />
+      <Button name="wd-back">Back</Button>
+    </Box>
+  );
+}
+
 function sentUi(f: Found, hash: string) {
   return (
     <Box>
@@ -685,7 +986,7 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
   if (!isAddress(to)) return 'Enter a valid 0x address.';
   const c = chainOf(f);
   await useChain(c);
-  await refreshBalances(f);
+  await refreshMany(state, c, [f]);
   const { maxFeePerGas: gasPrice, maxPriorityFeePerGas, now } = await feesNow(c);
   const payer: string | null = f.caller ?? null;
   const payerTx: string | null = await bestEffort(async () => (await rpc('eth_getTransactionByHash', [f.txHash]))?.from ?? null, null);
@@ -760,15 +1061,17 @@ async function sendWithdrawal(f: Found, p: Pending) {
   const chainId = BigInt(await rpc('eth_chainId'));
   if (chainId !== BigInt(c.id)) throw new Error(`MetaMask is not on ${c.name}. Nothing was sent.`);
   const nonce = BigInt(await rpc('eth_getTransactionCount', [f.stealthAddress, 'pending']));
-  const keys = await loadKeys();
-  if (!keys) throw new LockedError();
+  const sess = await loadSession();
+  if (!sess) throw new LockedError();
+  const { sk } = sess;
+  const set: KeySet | null | undefined = (f.gen ?? 2) === 3 ? sk : sk.legacy;
+  if (!set) throw new Error('This payment is on your old address. Press Open old address on the home page and enter your old PIN first. Nothing was sent.');
   let priv: Uint8Array;
   if (f.scheme === PQ_SCHEME_ID) {
-    const pq = await loadPqKeys();
-    if (!pq || !f.pqLog) throw new LockedError();
-    priv = pqStealthPrivateKey(pq, f.pqLog, f.stealthAddress);
+    if (!set.pqMaster || !f.pqLog) throw new LockedError();
+    priv = pqStealthPrivateKey(pqKeysFromMaster(set.pqMaster), f.pqLog, f.stealthAddress);
   } else {
-    priv = stealthPrivateKey(keys, f.ephemeralPublicKey);
+    priv = stealthPrivateKey(keysFromStored(set.pSpend, set.pView), f.ephemeralPublicKey);
   }
   let raw: string;
   try {
@@ -781,14 +1084,18 @@ async function sendWithdrawal(f: Found, p: Pending) {
   } finally {
     priv.fill(0);
   }
-  return (await rpc('eth_sendRawTransaction', [raw])) as string;
+  const hash = `0x${bytesToHex(keccak_256(hexToBytes(raw.replace(/^0x/u, ''))))}`;
+  if (sess.st.settings?.manualBroadcast) return { hash, raw, sent: false };
+  const sent = (await rpc('eth_sendRawTransaction', [raw])) as string;
+  return { hash: sent, raw, sent: true };
 }
+
 
 function unlockingUi() {
   return (
     <Box>
       <Heading>Unlocking</Heading>
-      <Text>MetaMask will ask for your account, then your PIN (twice), then two signature requests for the same message. The message does not contain your PIN.</Text>
+      <Text>MetaMask will ask for your account, then your PIN (twice when new keys are created), then two signature requests for the same message. The message does not contain your PIN. Deriving the keys then takes a few seconds.</Text>
       <Text>If this popup closes or you do not see a signature request: open the MetaMask icon again. A pending request waits there. Then open this snap's home page again to see how far the unlock got.</Text>
     </Box>
   );
@@ -807,6 +1114,7 @@ function lockedUi(note?: string, trace?: UnlockTrace | null) {
       <Heading>Receive privately</Heading>
       <Text>Locked. Unlock with your MetaMask account and your PIN to see your private receive address and payments.</Text>
       <Text>{`First time? Choose a PIN of at least ${MIN_PIN} characters and write it down. MetaMask will then ask you to sign the same message twice. The message does not contain your PIN, sends no transaction and costs nothing.`}</Text>
+      <Text>The snap locks itself after a period without use (15 minutes unless you change it).</Text>
       <Button name="unlock">Unlock</Button>
       {note ? <Banner title="Not unlocked" severity="warning"><Text>{note}</Text></Banner> : null}
       {!note && trace ? <Banner title="Last unlock did not finish" severity="info"><Text>{`It stopped while ${STEP_TEXT[trace.step]}. Press Unlock to try again.`}</Text></Banner> : null}
@@ -819,17 +1127,8 @@ function lockedUi(note?: string, trace?: UnlockTrace | null) {
 
 /** ERC-8441 scheme 3 block of the home page: public meta-address, its commitment, Sepolia scan. Never a private key. */
 function pqUi(state: State) {
-  const master = state.sigKeys?.pqMaster;
-  if (!master) {
-    return (
-      <Section>
-        <Heading>Post-quantum receive (ERC-8441 scheme 3)</Heading>
-        <Text>This session was unlocked by an older version. Unlock once more with the same account and PIN to add the scheme 3 address. Your scheme 1 address does not change.</Text>
-        <Button name="pq-enable">Add scheme 3</Button>
-      </Section>
-    );
-  }
-  const k = pqKeysFromMaster(master);
+  if (!isSession(state.sigKeys)) return null;
+  const k = pqKeysFromMaster(state.sigKeys.pqMaster);
   return (
     <Section>
       <Heading>Post-quantum receive (ERC-8441 scheme 3)</Heading>
@@ -846,12 +1145,14 @@ const PQ_META_BYTES_TEXT = '1250 bytes';
 
 const REG1_TEXT: Record<RegCheck['scheme1'], string> = {
   registered: 'Registered. Senders who look up this account find your private receive address.',
+  legacy: 'Your old address (keys from before 0.5) is registered. Register again so senders find your new address.',
   different: 'This account has a different scheme 1 address registered (other keys or an older PIN). Register again to replace it.',
   none: 'Not registered yet.',
   invalid: 'The registry holds bytes that are not a valid scheme 1 address. Register again to replace them.',
 };
 const REG3_TEXT: Record<NonNullable<RegCheck['commitment']>, string> = {
   registered: 'Scheme 3 commitment: registered, matches your scheme 3 address.',
+  legacy: 'Scheme 3 commitment: set for your old scheme 3 address. Commit again for the new one.',
   different: 'Scheme 3 commitment: set, but for a different scheme 3 address.',
   none: 'Scheme 3 commitment: not set.',
 };
@@ -945,8 +1246,53 @@ function registryUi(state: State, lookupNote?: string) {
   );
 }
 
+/** Old address block (keys from 0.2.1 to 0.4.x), shown after a migration or when old payments were found. */
+function legacyUi(state: State) {
+  const sk = isSession(state.sigKeys) ? state.sigKeys : null;
+  const oldPayments = state.found.filter((f) => (f.gen ?? 2) === 2);
+  if (!state.migration && oldPayments.length === 0) return null;
+  const open = Boolean(sk?.legacy);
+  return (
+    <Section>
+      <Heading>Old address (keys from before 0.5)</Heading>
+      <Text>{open ? 'Still scanned on every network. Withdraw its payments, then stop sharing it: it keeps the weaker PIN protection of older versions.' : 'It opens with your old PIN, so it is not scanned right now. Open it to scan and withdraw its payments.'}</Text>
+      {state.legacyMeta ? <Text>{`Old address starts with ${metaUri(state.legacyMeta).slice(0, 22)}...`}</Text> : null}
+      <Text>{`Payments found on it: ${oldPayments.length}`}</Text>
+      {!open && state.legacySeparatePin ? <Button name="legacy-open">Open old address</Button> : null}
+    </Section>
+  );
+}
+
+/** Auto-lock and RPC privacy options (no secret, stored with the rest of the encrypted state). */
+function settingsUi(state: State, note?: string) {
+  const st = state.settings ?? {};
+  return (
+    <Section>
+      <Heading>Security and privacy</Heading>
+      <Form name="settings-form">
+        <Field label="Lock after this many minutes without use">
+          <Dropdown name="autoLockMin" value={String(autoLockMin(state))}>
+            {AUTO_LOCK_CHOICES.map((m) => (
+              <Option value={String(m)}>{`${m} minutes`}</Option>
+            ))}
+          </Dropdown>
+        </Field>
+        <Field label="Decoy balance reads">
+          <Checkbox name="decoys" checked={Boolean(st.decoys)} label="Also read balances of other people's one-time addresses, in random order" />
+        </Field>
+        <Field label="Manual broadcast">
+          <Checkbox name="manualBroadcast" checked={Boolean(st.manualBroadcast)} label="Sign withdrawals but do not send them through MetaMask's RPC" />
+        </Field>
+        <Button type="submit" name="settings-save">Save</Button>
+      </Form>
+      {note ? <Text>{note}</Text> : null}
+      <Text>Scans, balance reads and withdrawals go through MetaMask's RPC (Infura by default). That RPC can see which one-time addresses one user checks and sweeps. Decoy reads hide which balance reads are yours. Manual broadcast lets you send the signed withdrawal through a node you choose. Fee and nonce reads for a withdrawal still go through MetaMask.</Text>
+    </Section>
+  );
+}
+
 function homeUi(meta: string, state: State, note?: string, regNote?: string) {
-  const account = state.sigKeys?.account;
+  const account = isSession(state.sigKeys) ? state.sigKeys.account : undefined;
   return (
     <Box>
       <Heading>Receive privately</Heading>
@@ -1013,12 +1359,16 @@ function homeUi(meta: string, state: State, note?: string, regNote?: string) {
         <Text>{HONESTY}</Text>
       </Banner>
       <Divider />
-      {registryUi(state, regNote)}
+      {registryUi(state, regNote?.startsWith('Settings') ? undefined : regNote)}
       <Divider />
       {pqUi(state)}
+      {legacyUi(state) ? <Divider /> : null}
+      {legacyUi(state)}
+      <Divider />
+      {settingsUi(state, regNote?.startsWith('Settings') ? regNote : undefined)}
       <Divider />
       <Button name="lock">Lock</Button>
-      <Text>Lock removes the keys from this snap. Your payments stay on-chain. Unlock again with the same account and PIN.</Text>
+      <Text>{`Lock removes the keys from this snap. Your payments stay on-chain. Unlock again with the same account and PIN. It also locks by itself after ${autoLockMin(state)} minutes without use.`}</Text>
     </Box>
   );
 }
@@ -1030,8 +1380,22 @@ export const onHomePage: OnHomePageHandler = async () => {
   return { content: homeUi(keys.meta, state) };
 };
 
-export const onUserInput: OnUserInputHandler = async ({ id, event }) => {
+export const onUserInput: OnUserInputHandler = async ({ id, event, context }) => {
   const show = async (ui: JSX.Element) => snap.request({ method: 'snap_updateInterface', params: { id, ui } });
+  const ctx = (context ?? {}) as { kind?: string; mode?: PinMode };
+  if (ctx.kind === 'pin') {
+    if (event.type === UserInputEventType.FormSubmitEvent && event.name === 'pin-form' && ctx.mode && ctx.mode in PIN_TWICE) {
+      const value = event.value;
+      await ignoreErrors(() => submitPin(id, ctx.mode as PinMode, value));
+    }
+    return;
+  }
+  if (ctx.kind === 'mig') {
+    if (event.type === UserInputEventType.ButtonClickEvent && (event.name === 'mig-keep' || event.name === 'mig-new')) {
+      await ignoreErrors(() => snap.request({ method: 'snap_resolveInterface', params: { id, value: event.name === 'mig-keep' ? 'keep' : 'new' } }));
+    }
+    return;
+  }
   if (event.type === UserInputEventType.ButtonClickEvent && event.name === 'unlock') {
     await showSafe(id, unlockingUi());
     try {
@@ -1054,16 +1418,31 @@ export const onUserInput: OnUserInputHandler = async ({ id, event }) => {
     await show(lockedUi());
     return;
   }
-  if (event.type === UserInputEventType.ButtonClickEvent && event.name === 'pq-enable') {
+  if (event.type === UserInputEventType.ButtonClickEvent && event.name === 'legacy-open') {
     await showSafe(id, unlockingUi());
     let note: string | undefined;
     try {
-      await getPqKeys();
+      await unlockLegacy();
+      note = 'Old address opened. Press Scan to look for its payments.';
     } catch (e) {
       note = e instanceof UserRejectedRequestError ? 'Cancelled.' : safeMessage(e);
     }
     const k2 = await loadKeys();
     await showSafe(id, k2 ? homeUi(k2.meta, await getState(), note) : lockedUi(note));
+    return;
+  }
+  if (event.type === UserInputEventType.FormSubmitEvent && event.name === 'settings-form') {
+    const v = (event.value ?? {}) as Record<string, unknown>;
+    const st = await getState();
+    const m = Number(v.autoLockMin);
+    st.settings = {
+      autoLockMin: (AUTO_LOCK_CHOICES as readonly number[]).includes(m) ? m : autoLockMin(st),
+      decoys: v.decoys === true,
+      manualBroadcast: v.manualBroadcast === true,
+    };
+    if (!st.settings.decoys) st.decoyPool = {};
+    await setState(st);
+    await showSafe(id, homeUi(keys.meta, st, undefined, 'Settings saved.'));
     return;
   }
   if (event.type === UserInputEventType.ButtonClickEvent && event.name === 'pq-scan') {
@@ -1106,12 +1485,12 @@ export const onUserInput: OnUserInputHandler = async ({ id, event }) => {
     }
     if (name === 'wd-confirm' && p.review) {
       try {
-        const hash = await sendWithdrawal(f, p);
-        f.withdrawn = [...(f.withdrawn ?? []), hash];
+        const r = await sendWithdrawal(f, p);
+        if (r.sent) f.withdrawn = [...(f.withdrawn ?? []), r.hash];
         state.destinations = [...(state.destinations ?? []), String(p.to)];
         state.pending = null;
         await setState(state);
-        await show(sentUi(f, hash));
+        await show(r.sent ? sentUi(f, r.hash) : signedOnlyUi(f, r.hash, r.raw));
       } catch (e) {
         await show(withdrawUi(f, p, (e as Error).message));
       }

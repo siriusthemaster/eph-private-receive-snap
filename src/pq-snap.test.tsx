@@ -9,19 +9,27 @@ import { COMMITMENTS_SEPOLIA, SEL_COMMIT_KEYS } from '@ephmoney/stealth-receive/
 
 import { pqKeysFromMaster, pqMasterFromSignatureAndPin } from './pq';
 import { keysFromSignatureAndPin, keysMessage, storedKeyMaterial } from './sigkeys';
-import { TEST_PIN, TEST_PRIV, addressOf, answerPins, mockWallet, pqLogFor, shareAndUnlock, signPersonal, trackChain } from './testkit';
+import { keysV3FromSignatureAndPin } from './sigkeys';
+import { TEST_PIN, TEST_PRIV, addressOf, answerMigration, answerPins, mockWallet, pqLogFor, shareAndUnlock, signPersonal, trackChain } from './testkit';
 import { decodeSignedTx1559 } from './tx';
 
 const gi = async (p: any): Promise<any> => p.getInterface();
 const text = (x: unknown) => JSON.stringify(x).toLowerCase();
 const SIG = signPersonal(TEST_PRIV, keysMessage());
-const S1 = keysFromSignatureAndPin(SIG, TEST_PIN);
-const PQ = pqKeysFromMaster(bytesToHex(pqMasterFromSignatureAndPin(SIG, TEST_PIN)));
+// 0.5.0+: current keys are generation 3; OLD1 / OLD_PQ are the generation 2 keys (the old address, still scanned).
+const V3 = keysV3FromSignatureAndPin(SIG, TEST_PIN);
+const S1 = V3.keys;
+const PQ = pqKeysFromMaster(bytesToHex(V3.pqMaster));
+const OLD1 = keysFromSignatureAndPin(SIG, TEST_PIN);
+const OLD_PQ = pqKeysFromMaster(bytesToHex(pqMasterFromSignatureAndPin(SIG, TEST_PIN)));
 const STRANGER = pqKeysFromMaster(`0x${'42'.repeat(32)}`);
 const DEST = '0x3333333333333333333333333333333333333333';
 const PAYER = `0x${'ab'.repeat(20)}`;
 const SEP_HEAD = 9_800_000;
-const secretsOf = (k = PQ) => [k.master, k.masterKey, k.trackingKey].map((h) => h.slice(2).toLowerCase()).concat([bytesToHex(S1.pSpend), bytesToHex(S1.pView), SIG.slice(2, 66).toLowerCase(), TEST_PIN.toLowerCase()]);
+const secretsOf = (k = PQ) =>
+  [k.master, k.masterKey, k.trackingKey, OLD_PQ.master, OLD_PQ.masterKey, OLD_PQ.trackingKey]
+    .map((h) => h.slice(2).toLowerCase())
+    .concat([bytesToHex(S1.pSpend), bytesToHex(S1.pView), bytesToHex(OLD1.pSpend), bytesToHex(OLD1.pView), SIG.slice(2, 66).toLowerCase(), TEST_PIN.toLowerCase()]);
 
 function mockSepolia(snap: any, logs: any[], balances: Record<string, bigint>, estimate: bigint | 'fail' = 207_391n) {
   const chain = trackChain(snap);
@@ -217,25 +225,29 @@ describe('scheme 3 on the home page', () => {
   });
 });
 
-describe('upgrade from a 0.2.x session', () => {
-  it('a session without a scheme 3 master offers "Add scheme 3"; one more unlock adds it and keeps the scheme 1 address and payments', async () => {
+describe('upgrade from an older session', () => {
+  it('a 0.2.x or 0.4.x session is locked on update; one unlock migrates it, scheme 3 included, and old payments stay', async () => {
     const state = {
-      sigKeys: { version: 2, account: addressOf(TEST_PRIV), meta: S1.meta, ...storedKeyMaterial(S1) },
-      lastMeta: S1.meta,
+      sigKeys: { version: 2, account: addressOf(TEST_PRIV), meta: OLD1.meta, ...storedKeyMaterial(OLD1) },
+      lastMeta: OLD1.meta,
       lastBlock: null,
       found: [],
     };
     const snap = await installSnap({ options: { state } as any });
     const w = mockWallet(snap);
     const home = await snap.onHomePage();
-    expect(text(home.getInterface().content)).toContain('add scheme 3');
-    // The home-page button runs the same unlock as this dapp call (snaps-jest cannot answer dialogs opened from onUserInput).
-    const r = await pqShare(snap);
+    expect(text(home.getInterface().content)).toContain('version 0.5 needs one new unlock');
+    const p = snap.request({ method: 'getPqMetaAddress', origin: 'https://bench.ephemeral.money' });
+    await (await gi(p)).ok();
+    await answerPins(p);
+    await answerMigration(p, 'keep');
+    const r: any = (await p).response;
     expect(r.result.metaAddress).toBe(PQ.metaAddress);
+    expect(r.result.metaAddress).not.toBe(OLD_PQ.metaAddress);
     const body = text((await snap.onHomePage()).getInterface().content);
     expect(w.signed).toEqual([keysMessage(), keysMessage()]);
     expect(body).toContain(PQ.metaUri.toLowerCase());
-    expect(body).not.toContain('add scheme 3');
     expect(body).toContain(`st:eth:${S1.meta}`);
+    expect(body).toContain('old address (keys from before 0.5)');
   });
 });
