@@ -15,5 +15,5 @@ export default tseslint.config(
       'no-constant-condition': ['error', { checkLoops: false }],
     },
   },
-  { files: ['scripts/**', 'test-node/**'], rules: { 'no-console': 'off' } },
+  { files: ['scripts/**', 'test-node/**'], languageOptions: { globals: { fetch: 'readonly', setTimeout: 'readonly', URL: 'readonly' } }, rules: { 'no-console': 'off' } },
 );

@@ -1,6 +1,6 @@
 {
   "name": "eph-private-receive-snap",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Receive ETH and tokens privately in MetaMask with ERC-5564 stealth addresses. Keys come from one wallet signature plus your PIN.",
   "license": "(MIT-0 OR Apache-2.0)",
   "main": "./dist/bundle.js",
@@ -20,13 +20,14 @@
     "build": "mm-snap build",
     "serve": "mm-snap serve",
     "start": "mm-snap watch",
-    "test": "jest && node --test test-node/tx-viem.test.mjs test-node/sigkeys-viem.test.mjs",
-    "test:node": "node --test test-node/tx-viem.test.mjs test-node/sigkeys-viem.test.mjs",
+    "test": "jest && node --test test-node/tx-viem.test.mjs test-node/sigkeys-viem.test.mjs test-node/pq-e2e.test.mjs",
+    "test:node": "node --test test-node/tx-viem.test.mjs test-node/sigkeys-viem.test.mjs test-node/pq-e2e.test.mjs",
+    "test:e2e": "node --test test-node/pq-e2e.test.mjs",
     "prepublishOnly": "npm run typecheck && npm test && mm-snap build && mm-snap manifest && npm run verify:bundle",
     "lint:manifest": "mm-snap manifest",
     "build:clean": "rm -rf dist && mm-snap build",
     "typecheck": "tsc -p tsconfig.typecheck.json",
-    "test:unit": "jest src/stealth.test.ts src/sigkeys.test.ts",
+    "test:unit": "jest src/stealth.test.ts src/sigkeys.test.ts src/pq.test.ts",
     "verify:bundle": "node scripts/verify-bundle.mjs",
     "lint": "eslint src scripts test-node"
   },
@@ -34,6 +35,7 @@
     "node": ">=18.6.0"
   },
   "dependencies": {
+    "@ephmoney/stealth-receive": "0.2.0",
     "@metamask/snaps-sdk": "12.1.0",
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0"

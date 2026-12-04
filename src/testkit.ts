@@ -7,6 +7,9 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 
 import { keysFromSignatureAndPin, keysMessage, personalHash } from './sigkeys';
 import type { Keys } from './stealth';
+import { ANNOUNCEMENT_TOPIC } from './stealth';
+import { preparePqPayment } from '@ephmoney/stealth-receive/pq';
+import { PQ_SCHEME_TOPIC } from './pq';
 
 /** Minimal view of the snaps-jest objects these helpers use. */
 type MockableSnap = Snap;
@@ -88,3 +91,33 @@ export function trackChain(snap: MockableSnap, opts: { start?: string; known?: s
   });
   return t;
 }
+
+/** An Announcement log for a scheme 3 payment built by the SDK sender (an independent code path from the snap's scanner). */
+export function pqLogFor(metaAddress: string, amountWei = 10n ** 14n, block = 100, caller = `0x${'ab'.repeat(20)}`) {
+  const p = preparePqPayment({ metaAddress, amountWei });
+  // announce(uint256 schemeId, address stealthAddress, bytes ephemeralPubKey, bytes metadata): log data = abi(bytes, bytes)
+  const args = p.announceTx.data.slice(10);
+  const word = (i: number) => args.slice(i * 64, i * 64 + 64);
+  const readBytes = (off: number) => {
+    const at = off * 2;
+    const len = parseInt(args.slice(at, at + 64), 16);
+    return args.slice(at + 64, at + 64 + len * 2);
+  };
+  const e = readBytes(parseInt(word(2), 16));
+  const m = readBytes(parseInt(word(3), 16));
+  const enc = (h: string) => (h.length / 2).toString(16).padStart(64, '0') + h.padEnd(Math.ceil(h.length / 64) * 64, '0');
+  const ea = enc(e);
+  const data = `0x${(64).toString(16).padStart(64, '0')}${(64 + ea.length / 2).toString(16).padStart(64, '0')}${ea}${enc(m)}`;
+  return {
+    p,
+    log: {
+      address: '0x55649E01B5Df198D18D95b5cc5051630cfD45564',
+      topics: [ANNOUNCEMENT_TOPIC, PQ_SCHEME_TOPIC, `0x${'0'.repeat(24)}${p.stealthAddress.slice(2).toLowerCase()}`, `0x${'0'.repeat(24)}${caller.slice(2).toLowerCase()}`],
+      data,
+      blockNumber: `0x${block.toString(16)}`,
+      transactionHash: `0x${'cd'.repeat(32)}`,
+      logIndex: '0x0',
+    },
+  };
+}
+

@@ -60,7 +60,9 @@ import {
   safetyChecks,
 } from './withdraw';
 import type { Check } from './withdraw';
-import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, chainByKey, chainOf, isRangeError, isRateLimit, startBlock, txUrl } from './chains';
+import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, PQ_CHAINS, SEPOLIA, chainByKey, chainOf, isRangeError, isRateLimit, startBlock, txUrl } from './chains';
+import { PQ_SCHEME_ID, commitKeysRequest, pqKeysFromMaster, pqLogFilter, pqMasterFromSignatureAndPin, pqStealthPrivateKey, publicPqInfo, scanPq } from './pq';
+import type { RawLog, SnapPqKeys } from './pq';
 import type { ChainCfg } from './chains';
 
 export const INITIAL_LOOKBACK = 50_000; // Ethereum: blocks scanned on first run (about 7 days). Other chains: see chains.ts
@@ -81,6 +83,10 @@ type Found = {
   tokenDecimals?: number;
   tokenSymbol?: string;
   withdrawn?: string[]; // tx hashes
+  /** 3 = ERC-8441 hybrid (ML-KEM-768 + secp256k1). Missing = scheme 1. */
+  scheme?: 3;
+  /** scheme 3 only: the announcement, to re-derive the one-time key at withdrawal (public data, no secret). */
+  pqLog?: { topics: string[]; data: string };
 };
 type Pending = {
   index: number;
@@ -103,7 +109,8 @@ type Pending = {
     checks: Check[];
   };
 };
-type SigKeys = { version: 2; account: string; meta: string; pSpend: string; pView: string };
+/** pqMaster (0.3.0+): 32-byte ERC-8441 scheme 3 keygen master, own scrypt domain. Missing on sessions unlocked by 0.2.x. */
+type SigKeys = { version: 2; account: string; meta: string; pSpend: string; pView: string; pqMaster?: string };
 type UnlockTrace = { step: 'account' | 'pin' | 'sign' | 'derive'; at: number };
 type ChainScan = { lastBlock: number | null; span?: number };
 /** lastBlock is the Ethereum cursor (kept in sync with scans['1'] so a 0.2.x downgrade does not rescan). scans holds one cursor per chain id. */
@@ -176,7 +183,9 @@ async function unlock() {
   await markUnlock('sign');
   const sign = async (m: string) =>
     (await ethereum.request({ method: 'personal_sign', params: [`0x${bytesToHex(utf8ToBytes(m))}`, account] })) as string;
-  const { keys } = await deriveWithChecks(sign, account, pin);
+  const { keys, signature } = await deriveWithChecks(sign, account, pin);
+  // Scheme 3 comes from the same signature and PIN through its own KDF domain. The signature is not stored.
+  const pqMaster = `0x${bytesToHex(pqMasterFromSignatureAndPin(signature, pin))}`;
   const st = await getState();
   if (st.lastMeta && st.lastMeta !== keys.meta) {
     const ok = await snap.request({
@@ -199,7 +208,7 @@ async function unlock() {
     st.link = undefined;
     st.pending = null;
   }
-  st.sigKeys = { version: 2, account, meta: keys.meta, ...storedKeyMaterial(keys) };
+  st.sigKeys = { version: 2, account, meta: keys.meta, ...storedKeyMaterial(keys), pqMaster };
   st.unlockNote = null;
   st.unlockTrace = null;
   st.lastMeta = keys.meta;
@@ -216,6 +225,28 @@ async function getKeys() {
     await bestEffort(() => markUnlock(null, e instanceof UserRejectedRequestError ? 'Cancelled.' : safeMessage(e)), undefined);
     throw e;
   }
+}
+
+/** Scheme 3 keys of the unlocked session, or null (locked, or unlocked by 0.2.x before scheme 3 existed). */
+async function loadPqKeys(): Promise<SnapPqKeys | null> {
+  if (!(await loadKeys())) return null;
+  const st = await getState();
+  return st.sigKeys?.pqMaster ? pqKeysFromMaster(st.sigKeys.pqMaster) : null;
+}
+
+/** Scheme 3 keys, unlocking (again) when needed. A 0.2.x session has no scheme 3 master, so it asks for the PIN once more. */
+async function getPqKeys(): Promise<SnapPqKeys> {
+  const have = await loadPqKeys();
+  if (have) return have;
+  try {
+    await unlock();
+  } catch (e) {
+    await bestEffort(() => markUnlock(null, e instanceof UserRejectedRequestError ? 'Cancelled.' : safeMessage(e)), undefined);
+    throw e;
+  }
+  const k = await loadPqKeys();
+  if (!k) throw new Error('Scheme 3 keys are not available.');
+  return k;
 }
 
 async function lock() {
@@ -369,6 +400,64 @@ export async function scan(only?: string) {
   return { checked, found: state.found.length, results, done: results.every((r) => r.done) };
 }
 
+/** Scan schemeId 3 announcements on one network (Sepolia by default). Same paging, cursor and resume rules as scheme 1. */
+async function scanPqChain(k: SnapPqKeys, c: ChainCfg): Promise<ChainScanResult> {
+  await useChain(c);
+  const head = parseInt(await rpc('eth_blockNumber'), 16);
+  const state = await getState();
+  state.scans = state.scans ?? {};
+  const key = `pq:${c.id}`;
+  const cur = (state.scans[key] = state.scans[key] ?? { lastBlock: null }) as ChainScan;
+  let from = cur.lastBlock === null ? startBlock(c, head) : cur.lastBlock + 1;
+  let span = Math.max(MIN_LOG_RANGE, Math.min(cur.span ?? c.logRange, c.logRange));
+  let chunks = 0;
+  let checked = 0;
+  let error: string | undefined;
+  while (from <= head && chunks < MAX_CHUNKS_PER_SCAN) {
+    const to = Math.min(head, from + span - 1);
+    let logs: RawLog[];
+    try {
+      logs = await rpc('eth_getLogs', [pqLogFilter(from, to)]);
+    } catch (e) {
+      if (isRangeError(e) && span > MIN_LOG_RANGE) {
+        span = Math.max(MIN_LOG_RANGE, Math.floor(span / 2));
+        cur.span = span;
+        continue;
+      }
+      error = isRateLimit(e) ? `${c.name} RPC is rate limiting. Progress is kept, press Scan again in a minute.` : `${c.name}: ${safeMessage(e)}`;
+      break;
+    }
+    const r = scanPq(k, logs ?? []);
+    checked += r.checked;
+    for (const m of r.found) {
+      if (state.found.some((f) => sameFound(f, c.id, m.stealthAddress))) continue;
+      state.found.push({ chainId: c.id, scheme: PQ_SCHEME_ID, stealthAddress: m.stealthAddress, ephemeralPublicKey: '', token: m.token, blockNumber: m.blockNumber, txHash: m.txHash, caller: m.caller, pqLog: m.pqLog });
+    }
+    cur.lastBlock = to;
+    from = to + 1;
+    chunks += 1;
+    await setState(state);
+  }
+  for (const f of state.found) if (chainOf(f).id === c.id) await refreshBalances(f);
+  await setState(state);
+  return { chain: `${c.name} (scheme 3)`, checked, upToBlock: cur.lastBlock, head, done: (cur.lastBlock ?? -1) >= head, error };
+}
+
+export async function scanPqAll() {
+  const k = await loadPqKeys();
+  if (!k) throw new LockedError();
+  const results: ChainScanResult[] = [];
+  for (const c of PQ_CHAINS) {
+    try {
+      results.push(await scanPqChain(k, c));
+    } catch (e) {
+      results.push({ chain: `${c.name} (scheme 3)`, checked: 0, upToBlock: null, head: null, done: false, error: e instanceof ChainUnavailableError ? e.message : `${c.name}: ${safeMessage(e)}` });
+    }
+  }
+  const state = await getState();
+  return { checked: results.reduce((n, r) => n + r.checked, 0), found: state.found.length, results, done: results.every((r) => r.done) };
+}
+
 export function scanNote(r: Awaited<ReturnType<typeof scan>>) {
   return r.results
     .map((x) => (x.error ? x.error : `${x.chain}: checked ${x.checked} announcements up to block ${x.upToBlock}.${x.done ? '' : ' More blocks left, press Scan again.'}`))
@@ -396,6 +485,8 @@ async function refreshBalances(f: Found) {
   }
 }
 
+const netLabel = (f: Found) => `${chainOf(f).name}${f.scheme === PQ_SCHEME_ID ? ' (scheme 3)' : ''}`;
+
 function rowLabel(f: Found) {
   const eth = formatEth(f.balanceWei ?? '0');
   if (!f.token) return eth;
@@ -410,7 +501,7 @@ function withdrawUi(f: Found, p: Pending, msg?: string) {
     <Box>
       <Heading>Withdraw</Heading>
       <Row label="Network">
-        <Text>{chainOf(f).name}</Text>
+        <Text>{netLabel(f)}</Text>
       </Row>
       <Row label="From one-time address">
         <Address address={f.stealthAddress as `0x${string}`} />
@@ -543,6 +634,14 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
     // 21000 is not enough on Arbitrum chains (the L1 part is in gas units): always estimate.
     gasLimit = await bestEffort(async () => gasFromEstimate(BigInt(await rpc('eth_estimateGas', [{ from: f.stealthAddress, to, value: '0x1' }]))), null as bigint | null);
     if (gasLimit === null) return `Could not estimate the ${c.name} network fee. Nothing was sent, try again.`;
+  } else if (c.stateGas) {
+    // New-account state gas (live on Sepolia: about 207k to a never-used address) makes a flat 21000 revert: always estimate.
+    // Exactly 21000 stays an exact sweep, more gets +20%. Turn stateGas on for a mainnet chain when it ships there.
+    gasLimit = await bestEffort(async () => {
+      const est = BigInt(await rpc('eth_estimateGas', [{ from: f.stealthAddress, to, value: '0x1' }]));
+      return est <= ETH_TRANSFER_GAS ? ETH_TRANSFER_GAS : (est * 6n) / 5n;
+    }, null as bigint | null);
+    if (gasLimit === null) return `Could not estimate the ${c.name} network fee. Nothing was sent, try again.`;
   } else {
     gasLimit = await bestEffort(async () => {
       const code = await rpc('eth_getCode', [to, 'latest']);
@@ -570,7 +669,14 @@ async function sendWithdrawal(f: Found, p: Pending) {
   const nonce = BigInt(await rpc('eth_getTransactionCount', [f.stealthAddress, 'pending']));
   const keys = await loadKeys();
   if (!keys) throw new LockedError();
-  const priv = stealthPrivateKey(keys, f.ephemeralPublicKey);
+  let priv: Uint8Array;
+  if (f.scheme === PQ_SCHEME_ID) {
+    const pq = await loadPqKeys();
+    if (!pq || !f.pqLog) throw new LockedError();
+    priv = pqStealthPrivateKey(pq, f.pqLog, f.stealthAddress);
+  } else {
+    priv = stealthPrivateKey(keys, f.ephemeralPublicKey);
+  }
   let raw: string;
   try {
     const addr = pointToAddress(secp256k1.ProjectivePoint.fromHex(secp256k1.getPublicKey(priv, false)));
@@ -617,6 +723,33 @@ function lockedUi(note?: string, trace?: UnlockTrace | null) {
     </Box>
   );
 }
+
+/** ERC-8441 scheme 3 block of the home page: public meta-address, its commitment, Sepolia scan. Never a private key. */
+function pqUi(state: State) {
+  const master = state.sigKeys?.pqMaster;
+  if (!master) {
+    return (
+      <Section>
+        <Heading>Post-quantum receive (ERC-8441 scheme 3)</Heading>
+        <Text>This session was unlocked by an older version. Unlock once more with the same account and PIN to add the scheme 3 address. Your scheme 1 address does not change.</Text>
+        <Button name="pq-enable">Add scheme 3</Button>
+      </Section>
+    );
+  }
+  const k = pqKeysFromMaster(master);
+  return (
+    <Section>
+      <Heading>Post-quantum receive (ERC-8441 scheme 3)</Heading>
+      <Text>Testnet preview on Sepolia. Hybrid ML-KEM-768 plus secp256k1: a payment stays private even if secp256k1 is broken later. Same account and PIN, separate keys.</Text>
+      <Text>{`Scheme 3 receive address (${PQ_META_BYTES_TEXT})`}</Text>
+      <Copyable value={k.metaUri} />
+      <Text>Commitment, keccak256 of the address (what commitKeys stores)</Text>
+      <Copyable value={k.commitment} />
+      <Button name="pq-scan">{`Scan ${SEPOLIA.name} (scheme 3)`}</Button>
+    </Section>
+  );
+}
+const PQ_META_BYTES_TEXT = '1250 bytes';
 
 function homeUi(meta: string, state: State, note?: string) {
   const account = state.sigKeys?.account;
@@ -674,7 +807,7 @@ function homeUi(meta: string, state: State, note?: string) {
         <Box>
           {state.found.map((f, i) => (
             <Box>
-              <Row label={`${chainOf(f).name}: ${rowLabel(f)}`}>
+              <Row label={`${netLabel(f)}: ${rowLabel(f)}`}>
                 <Address address={f.stealthAddress as `0x${string}`} />
               </Row>
               <Button name={`wd-${i}`}>Withdraw</Button>
@@ -685,6 +818,8 @@ function homeUi(meta: string, state: State, note?: string) {
       <Banner title="What this hides" severity="info">
         <Text>{HONESTY}</Text>
       </Banner>
+      <Divider />
+      {pqUi(state)}
       <Divider />
       <Button name="lock">Lock</Button>
       <Text>Lock removes the keys from this snap. Your payments stay on-chain. Unlock again with the same account and PIN.</Text>
@@ -721,6 +856,28 @@ export const onUserInput: OnUserInputHandler = async ({ id, event }) => {
   const keys = await loadKeys();
   if (!keys) {
     await show(lockedUi());
+    return;
+  }
+  if (event.type === UserInputEventType.ButtonClickEvent && event.name === 'pq-enable') {
+    await showSafe(id, unlockingUi());
+    let note: string | undefined;
+    try {
+      await getPqKeys();
+    } catch (e) {
+      note = e instanceof UserRejectedRequestError ? 'Cancelled.' : safeMessage(e);
+    }
+    const k2 = await loadKeys();
+    await showSafe(id, k2 ? homeUi(k2.meta, await getState(), note) : lockedUi(note));
+    return;
+  }
+  if (event.type === UserInputEventType.ButtonClickEvent && event.name === 'pq-scan') {
+    let note: string;
+    try {
+      note = scanNote(await scanPqAll());
+    } catch (e) {
+      note = `Scan failed: ${(e as Error).message}`;
+    }
+    await snap.request({ method: 'snap_updateInterface', params: { id, ui: homeUi(keys.meta, await getState(), note) } });
     return;
   }
   if (event.type === UserInputEventType.ButtonClickEvent && event.name?.startsWith('wd')) {
@@ -864,6 +1021,29 @@ export const onRpcRequest: OnRpcRequestHandler = async ({ origin, request }) => 
       const note = p.note ? String(p.note).slice(0, 140) : undefined;
       const chain = chainByKey(p.chain)?.key; // unknown or missing -> Ethereum link, as on eph.money /r
       const out: Json = { schemeId: 1, metaAddress: metaUri(keys.meta), link: payLink(keys.meta, { amount, note, chain }) };
+      return out;
+    }
+    case 'getPqMetaAddress':
+    case 'getCommitKeysTx': {
+      const commit = request.method === 'getCommitKeysTx';
+      const ok = await snap.request({
+        method: 'snap_dialog',
+        params: {
+          type: 'confirmation',
+          content: (
+            <Box>
+              <Heading>{commit ? 'Prepare a commitKeys transaction?' : 'Share your scheme 3 receive address?'}</Heading>
+              <Text>{`${origin} wants your ERC-8441 scheme 3 (post-quantum hybrid) receive address and its keccak256 commitment. It can be used to pay you, but it does not show your balance, your payments or your main wallet.`}</Text>
+              {commit ? (
+                <Text>{`It also gets a commitKeys(3, address) transaction for the ${SEPOLIA.name} registry sketch. Nothing is sent by this snap: the site asks MetaMask to send it from your account, and you review it there. Testnet only, the contract is unaudited.`}</Text>
+              ) : null}
+            </Box>
+          ),
+        },
+      });
+      if (!ok) throw new UserRejectedRequestError();
+      const k = await getPqKeys();
+      const out: Json = commit ? { ...publicPqInfo(k), ...commitKeysRequest(k) } : publicPqInfo(k);
       return out;
     }
     default:

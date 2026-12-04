@@ -3,9 +3,20 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.3.0] (unreleased, not published)
 
-Multichain receive (candidate for 0.3.0, not published). Keys are unchanged: the same account and PIN give the same receive address on every network.
+ERC-8441 scheme 3 receive (hybrid ML-KEM-768 + secp256k1, Sepolia testnet preview) plus multichain receive. Scheme 1 keys are unchanged: the same account and PIN give the same ERC-5564 receive address on every network.
+
+### Added (ERC-8441 scheme 3)
+- Scheme 3 keys from the same unlock (one PIN-free signature, signed twice, plus the PIN). A separate scrypt with its own domain (`eph-private-receive-snap/pq-keys/erc8441-scheme3/v1`, N=2^14, 32 bytes) gives the ERC-8441 keygen master; keys then follow the ERC-8441 reference derivation from `@ephmoney/stealth-receive/pq` 0.2.0 (wire-compatible with kohaku-stealth). Scheme 1 and scheme 3 keys are independent. No new signature, no new prompt, the signed message is unchanged.
+- Home page: the 1250-byte scheme 3 receive address (`st:eth:0x...`) and its keccak256 commitment, plus "Scan Sepolia (scheme 3)". Sessions unlocked by 0.2.x show "Add scheme 3" (one more unlock with the same account and PIN).
+- Scan of ERC-5564 Announcer logs with schemeId 3 on Sepolia (own cursor, 30 days back on the first scan, paged and resumable like scheme 1). Matching uses the tracking key only; found payments appear in the same list as "Sepolia (scheme 3)" and withdraw through the usual review and safety checks. The one-time spend key is computed only inside the withdrawal signer and wiped after signing.
+- Dapp RPC `getPqMetaAddress` (meta-address, URI, commitment) and `getCommitKeysTx` (adds `commitKeys(3, meta)` calldata for the ERC-8441 Section 4 registry sketch `0x0201A0e95407A48c76825Ec0DB7626037553F954` on Sepolia, for the dapp to send from the user's account; the snap sends nothing). Both behind a confirmation. No private key, tracking key or signature is ever returned.
+
+### Fixed
+- Sepolia withdrawals estimate gas also for plain addresses (`stateGas` chains): with new-account state gas a transfer to a never-used address costs about 207k gas there, so the flat 21000 used on Ethereum would revert. Ethereum, Arbitrum and Base behave as before.
+
+### Multichain receive
 
 ### Added
 - Scan and withdraw on Robinhood Chain (4663), Arbitrum One (42161) and Base (8453) next to Ethereum, through the same ERC-5564 Announcer (`0x55649E01...`, identical bytecode on all four). The snap switches only its own MetaMask network with `wallet_switchEthereumChain` and checks `eth_chainId` before every read and before signing.
@@ -19,7 +30,8 @@ Multichain receive (candidate for 0.3.0, not published). Keys are unchanged: the
 - State from 0.2.x is migrated: existing payments are Ethereum payments and the old cursor stays the Ethereum cursor.
 
 ### Unchanged
-- Manifest permissions (no `endowment:network-access`, no new endowment). Keys stay in the snap, the PIN never enters a signed message, a log or an RPC request.
+- Manifest permissions (no `endowment:network-access`, no new endowment, no `snap_getEntropy`). Keys stay in the snap, the PIN never enters a signed message, a log or an RPC request.
+- New runtime dependency: `@ephmoney/stealth-receive` 0.2.0 (MIT; pulls `@noble/post-quantum` 0.5.4). Bundle 98 KB to 131 KB.
 
 ## [0.2.2]
 

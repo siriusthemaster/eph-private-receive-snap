@@ -5,7 +5,7 @@
  * which only changes this snap's network, so no extra manifest permission or RPC URL is needed.
  */
 export type FeeModel = 'l1' | 'arbitrum' | 'op';
-export type ChainKey = 'eth' | 'rh' | 'arb' | 'base';
+export type ChainKey = 'eth' | 'rh' | 'arb' | 'base' | 'sepolia';
 export type TokenInfo = { symbol: string; decimals: number };
 
 export type ChainCfg = {
@@ -24,6 +24,8 @@ export type ChainCfg = {
   /** pause between getLogs pages, for rate-limited RPCs */
   pauseMs: number;
   fee: FeeModel;
+  /** New-account state gas is live (EIP-8037 style; Sepolia: about 207k for ETH to a never-used address): plain transfers must be estimated. */
+  stateGas?: boolean;
   knownTokens: Record<string, TokenInfo>;
 };
 
@@ -60,11 +62,23 @@ export const CHAINS: readonly ChainCfg[] = Object.freeze([
 ] as ChainCfg[]);
 
 export const DEFAULT_CHAIN = CHAINS[0] as ChainCfg;
+
+/**
+ * Sepolia, only for ERC-8441 scheme 3 (testnet preview). Not in CHAINS, so the scheme 1 scan, the pay link picker and
+ * chainByKey are unchanged. Same Announcer 0x55649E01... MetaMask ships Sepolia as a built-in test network.
+ */
+export const SEPOLIA: ChainCfg = Object.freeze({
+  key: 'sepolia', id: 11155111, hex: '0xaa36a7', name: 'Sepolia', explorer: 'https://sepolia.etherscan.io', explorerName: 'Etherscan',
+  logRange: 50_000, lookback: 30 * 7_200, fromBlock: null, pauseMs: 0, fee: 'l1', stateGas: true,
+  knownTokens: {},
+}) as ChainCfg;
+/** Networks scanned for schemeId 3 announcements. */
+export const PQ_CHAINS: readonly ChainCfg[] = Object.freeze([SEPOLIA]);
 export const MIN_LOG_RANGE = 500;
 
 export function chainById(id: number | bigint | null | undefined): ChainCfg | undefined {
   if (id === null || id === undefined) return undefined;
-  return CHAINS.find((c) => BigInt(c.id) === BigInt(id));
+  return [...CHAINS, ...PQ_CHAINS].find((c) => BigInt(c.id) === BigInt(id));
 }
 
 /** Same aliases as eph.money /r: rh, robinhood, 4663; arb, arbitrum, 42161; base, 8453; eth, ethereum, 1. Unknown -> undefined. */
