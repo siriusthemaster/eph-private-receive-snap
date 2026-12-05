@@ -66,7 +66,7 @@ import {
 } from './withdraw';
 import type { Check } from './withdraw';
 import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, PQ_CHAINS, SEPOLIA, chainById, chainByKey, chainOf, isRangeError, isRateLimit, startBlock, txUrl } from './chains';
-import { PQ_SCHEME_ID, commitKeysRequest, pqKeysFromMaster, pqLogFilter, pqMasterFromSignatureAndPin, pqStealthPrivateKey, publicPqInfo, scanPq } from './pq';
+import { PQ_SCHEME_ID, commitKeysRequest, pqKeysFromMaster, registerPqKeysRequest, pqLogFilter, pqMasterFromSignatureAndPin, pqStealthPrivateKey, publicPqInfo, scanPq } from './pq';
 import type { RawLog, SnapPqKeys } from './pq';
 import type { ChainCfg } from './chains';
 import {
@@ -1606,7 +1606,155 @@ export const onInstall: OnInstallHandler = async () => {
   });
 };
 
-/** Dapps can ask for the public receive address or a pay link, only after the user agrees. They never see found payments or keys. */
+// ---- 0.6.0-pq: ERC-8441 scheme 3 end to end over RPC (register in ERC-6538, scan, withdraw). Sepolia only. ----
+
+/** registerKeys(3, 1250 bytes) for the canonical ERC-6538 registry on Sepolia, after a confirmation. The site sends it. */
+async function registerPqRpc(origin: string, p: Record<string, unknown>) {
+  const c = registryChainByKey(p.chain ?? 'sepolia');
+  if (!c || c.id !== SEPOLIA.id) throw new Error('Scheme 3 registration is available on Sepolia only (testnet preview).');
+  const ok = await snap.request({
+    method: 'snap_dialog',
+    params: {
+      type: 'confirmation',
+      content: (
+        <Box>
+          <Heading>Publish your scheme 3 receive address?</Heading>
+          <Text>{`${origin} wants to register your ERC-8441 scheme 3 (post-quantum hybrid, ML-KEM-768 + secp256k1) receive address in the ERC-6538 registry on ${SEPOLIA.name}.`}</Text>
+          <Text>The full 1250-byte address goes on-chain, so anyone can look it up from the account that sends this transaction and pay you on a fresh one-time address. It is a large transaction: about 4.6 million gas on Sepolia today (state gas for 40 new storage slots).</Text>
+          <Banner title="Public on-chain" severity="warning">
+            <Text>Registering shows publicly that the sending account uses stealth receiving. Payments to you stay unlinked from it. Testnet preview.</Text>
+          </Banner>
+          <Text>{`This snap only prepares registerKeys(3, address) for the registry ${REGISTRY}. The site asks MetaMask to send it, and you review and approve it there.`}</Text>
+        </Box>
+      ),
+    },
+  });
+  if (!ok) throw new UserRejectedRequestError();
+  return registerPqKeysRequest(await getPqKeys());
+}
+
+/** Public fields of a found scheme 3 payment. No key, no announcement secret (the announcement itself is public anyway). */
+function pqPaymentOut(f: Found) {
+  return {
+    chainId: chainOf(f).id,
+    schemeId: PQ_SCHEME_ID,
+    stealthAddress: f.stealthAddress,
+    balanceWei: f.balanceWei ?? null,
+    token: f.token,
+    blockNumber: f.blockNumber,
+    announceTx: f.txHash,
+    oldAddress: (f.gen ?? 2) !== 3,
+    withdrawn: f.withdrawn ?? [],
+  };
+}
+
+/** Scan Sepolia scheme 3 announcements with the tracking key and tell the site which payments are yours, after a confirmation. */
+async function scanPqRpc(origin: string) {
+  const ok = await snap.request({
+    method: 'snap_dialog',
+    params: {
+      type: 'confirmation',
+      content: (
+        <Box>
+          <Heading>Show your scheme 3 payments to this site?</Heading>
+          <Text>{`${origin} wants this snap to scan ${SEPOLIA.name} for ERC-8441 scheme 3 payments to you and to see the one-time addresses and balances it finds.`}</Text>
+          <Banner title="Privacy" severity="warning">
+            <Text>The site learns which one-time addresses are yours. Only allow a site you trust, like your own demo page. Keys never leave this snap.</Text>
+          </Banner>
+        </Box>
+      ),
+    },
+  });
+  if (!ok) throw new UserRejectedRequestError();
+  await getPqKeys();
+  const r = await scanPqAll();
+  const state = await getState();
+  return {
+    results: r.results.map((x) => ({ chain: x.chain, checked: x.checked, upToBlock: x.upToBlock, head: x.head, done: x.done, error: x.error ?? null })),
+    payments: state.found.filter((f) => f.scheme === PQ_SCHEME_ID).map(pqPaymentOut),
+  };
+}
+
+/**
+ * Withdraw one found scheme 3 payment (ETH) to a destination: the same review and safety checks as the home page, then a dialog
+ * with every detail, then the one-time key is derived inside the snap, checked against the address, used to sign and wiped.
+ * The site gets the transaction hash (and the signed transaction when Manual broadcast is on). Never the key.
+ */
+async function withdrawPqRpc(origin: string, params: Record<string, unknown>) {
+  const from = String(params.stealthAddress ?? '').trim();
+  const to = String(params.to ?? '').trim();
+  if (!isAddress(from)) throw new Error('stealthAddress must be a 0x address of a found scheme 3 payment.');
+  if (!isAddress(to)) throw new Error('to must be a valid 0x address.');
+  await getPqKeys();
+  const state = await getState();
+  const index = state.found.findIndex((x) => x.scheme === PQ_SCHEME_ID && x.stealthAddress.toLowerCase() === from.toLowerCase());
+  const f = state.found[index];
+  if (!f) throw new Error('No scheme 3 payment to this address was found. Call scanPqPayments first. Nothing was sent.');
+  const p: Pending = { index, to, asset: 'eth' };
+  const err = await buildReview(state, f, p);
+  await setState(state);
+  if (err) throw new Error(`${err} Nothing was sent.`);
+  const r = p.review!;
+  const blocked = r.checks.filter((ch) => ch.level === 'block');
+  if (blocked.length) throw new Error(`Blocked by a safety check (${blocked.map((b) => b.code).join(', ')}): ${blocked.map((b) => b.text).join(' ')} Nothing was sent.`);
+  const ok = await snap.request({
+    method: 'snap_dialog',
+    params: {
+      type: 'confirmation',
+      content: (
+        <Box>
+          <Heading>Withdraw a scheme 3 payment?</Heading>
+          <Text>{`${origin} asks to send this payment on. Check the destination: this cannot be undone.`}</Text>
+          <Row label="Network">
+            <Text>{`${chainOf(f).name} (chain id ${r.chainId})`}</Text>
+          </Row>
+          <Row label="From">
+            <Address address={f.stealthAddress as `0x${string}`} />
+          </Row>
+          <Row label="To">
+            <Address address={to as `0x${string}`} />
+          </Row>
+          <Row label="Amount">
+            <Text>{r.amountText}</Text>
+          </Row>
+          <Row label="Network fee (max)">
+            <Text>{formatEth(r.fee)}</Text>
+          </Row>
+          {r.checks.map((c) => (
+            <Banner title={`Check (${c.code})`} severity="warning">
+              <Text>{c.text}</Text>
+            </Banner>
+          ))}
+        </Box>
+      ),
+    },
+  });
+  if (!ok) throw new UserRejectedRequestError();
+  const s = await sendWithdrawal(f, p);
+  const st = await getState();
+  const g = st.found[index];
+  if (g && s.sent) g.withdrawn = [...(g.withdrawn ?? []), s.hash];
+  st.destinations = [...(st.destinations ?? []), to];
+  st.pending = null;
+  await setState(st);
+  return {
+    chainId: r.chainId,
+    from: f.stealthAddress,
+    to,
+    valueWei: r.value,
+    gasLimit: r.gasLimit,
+    maxFeeWei: r.fee,
+    hash: s.hash,
+    sent: s.sent,
+    raw: s.sent ? null : s.raw,
+    explorer: txUrl(chainOf(f), s.hash),
+  };
+}
+
+/**
+ * Dapps can ask for the public receive address or a pay link, only after the user agrees. They never see keys. Found scheme 3
+ * payments and their withdrawal reach a dapp only through scanPqPayments and withdrawPqPayment, each behind its own confirmation.
+ */
 export const onRpcRequest: OnRpcRequestHandler = async ({ origin, request }) => {
   switch (request.method) {
     case 'getMetaAddress':
@@ -1638,6 +1786,8 @@ export const onRpcRequest: OnRpcRequestHandler = async ({ origin, request }) => 
     }
     case 'getRegisterKeysTx': {
       const p = (request.params ?? {}) as Record<string, unknown>;
+      if (p.schemeId !== undefined && Number(p.schemeId) === PQ_SCHEME_ID) return (await registerPqRpc(origin, p)) as unknown as Json;
+      if (p.schemeId !== undefined && Number(p.schemeId) !== 1) throw new Error('Unknown schemeId. Use 1 (default) or 3.');
       const c = registryChainByKey(p.chain ?? 'eth');
       if (!c) throw new Error('Unknown network. Use eth, base, arb, rh or sepolia.');
       const ok = await snap.request({
@@ -1690,6 +1840,10 @@ export const onRpcRequest: OnRpcRequestHandler = async ({ origin, request }) => 
       const out: Json = commit ? { ...publicPqInfo(k), ...commitKeysRequest(k) } : publicPqInfo(k);
       return out;
     }
+    case 'scanPqPayments':
+      return (await scanPqRpc(origin)) as unknown as Json;
+    case 'withdrawPqPayment':
+      return (await withdrawPqRpc(origin, (request.params ?? {}) as Record<string, unknown>)) as unknown as Json;
     default:
       throw new MethodNotFoundError() as unknown as Error;
   }

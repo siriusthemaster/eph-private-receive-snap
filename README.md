@@ -119,7 +119,25 @@ const found = await ethereum.request({
   params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'lookupMetaAddress', params: { query: 'name.eth', chain: 'eth' } } },
 });
 ```
-Each call except `lookupMetaAddress` shows a confirmation. If the snap is locked, the user unlocks first (PIN + signature). Dapps never get keys, signatures, found payments or withdrawals.
+ERC-8441 scheme 3 end to end on Sepolia (0.6.0-pq), see `demo/README.md` for a full run with transaction links:
+```js
+// 1. registerKeys(3, 1250 bytes) for the canonical registry on Sepolia. The dapp sends it from the user's account.
+const reg3 = await ethereum.request({
+  method: 'wallet_invokeSnap',
+  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'getRegisterKeysTx', params: { schemeId: 3 } } },
+});
+// 3. scan Sepolia for scheme 3 payments (the site learns which one-time addresses are the user's)
+const { payments } = await ethereum.request({
+  method: 'wallet_invokeSnap',
+  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'scanPqPayments' } },
+});
+// 4. withdraw one: safety checks, a confirmation with every detail, signed inside the snap. Returns the tx hash.
+const w = await ethereum.request({
+  method: 'wallet_invokeSnap',
+  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'withdrawPqPayment', params: { stealthAddress: payments[0].stealthAddress, to: '0x...' } } },
+});
+```
+Each call except `lookupMetaAddress` shows a confirmation. If the snap is locked, the user unlocks first (PIN + signature). Dapps never get keys or signatures. Found payments and withdrawals reach a dapp only through `scanPqPayments` and `withdrawPqPayment` (scheme 3, Sepolia), each after its own confirmation.
 
 ## Develop and test
 ```

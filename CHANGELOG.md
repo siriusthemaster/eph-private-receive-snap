@@ -3,6 +3,25 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0-pq] (unreleased, not published)
+
+ERC-8441 scheme 3 (ML-KEM-768 + secp256k1) end to end over dapp RPC on Sepolia: register the full 1250-byte address in the canonical ERC-6538 registry, scan, and withdraw, plus a demo that ran all four steps on Sepolia (`demo/README.md`). Based on 0.5.0 (hardening). Manifest permissions are unchanged.
+
+### Added
+- `getRegisterKeysTx` accepts `schemeId: 3` (Sepolia only, refused elsewhere before any dialog): after a confirmation it returns `registerKeys(3, 1250 bytes)` calldata for `0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538`, the URI and the keccak256 commitment. The site sends it from the user's account. Without `schemeId`, or with 1, the method is unchanged. Other scheme ids are refused.
+- Dapp RPC `scanPqPayments`: after a confirmation that warns the site will learn which one-time addresses are yours, scans Sepolia schemeId 3 announcements (same cursor as the home page) and returns the results per network and the found scheme 3 payments with public fields only (address, balance, block, announcement tx, withdrawals).
+- Dapp RPC `withdrawPqPayment` (`stealthAddress`, `to`): the home page review and safety checks (a blocking check such as H2, back to the paying wallet, refuses before any dialog), then a confirmation with network, from, to, amount and fee. The one-time key is derived, checked against the address, used to sign and wiped inside the snap. Returns the hash, the amounts and the explorer link (the signed transaction only when Manual broadcast is on). No method returns a private key.
+- `demo/`: `pq-e2e-sepolia.mjs` runs register, pay and announce, scan and spend on Sepolia with the snap's own modules and prints every transaction; `index.html` drives the same four steps through the snap in MetaMask Flask; `recover.mjs` returns leftovers of a stopped run. Throwaway keys go to `demo/.demo-keys/` (0600, gitignored).
+
+### Measured on Sepolia (5 Dec 2026, two complete runs)
+- registerKeys(3, ...): 4,563,557 and 4,563,569 gas (Sepolia state gas for 40 new slots), 1380 bytes calldata.
+- announce(3, ...): 105,368 gas, 1412 bytes calldata (1121-byte ephemeral key, 57-byte metadata).
+- Pay and spend: 204,600 gas each (new-account state gas on Sepolia).
+
+### Tests
+- `src/pq-rpc.test.tsx` (10 snaps-jest tests): calldata equal to the SDK encoder, Sepolia-only, cancel paths, public fields only, exact sweep signed by the one-time address for chain 11155111, H2 block, unknown payment.
+- `test-node/pq-demo-live.test.mjs` (read only): the live demo registration input equals the snap calldata for the registered bytes, the commitment matches, the announcement is schemeId 3 with a 1121-byte key, and the spend comes from the one-time address.
+
 ## [0.5.0] (unreleased, not published)
 
 Pre-mainnet hardening from the self-audit (SNAP-1 to SNAP-4). Key generation 3 replaces the PIN stretching, the PIN is typed in a masked field, the snap locks itself when idle, and two optional settings reduce what the RPC behind MetaMask can learn. Manifest permissions are unchanged from 0.4.0.
