@@ -34,12 +34,12 @@ The script refuses any chain other than Sepolia. It creates a throwaway recipien
 ## Run it in MetaMask Flask
 
 ```
-npm run build && npm run serve          (snap on http://localhost:8080)
+npm run build && npx mm-snap serve -p 8180   (snap on http://localhost:8180)
 npm run demo:page
-python3 -m http.server 8099 -d demo     (page on http://localhost:8099)
+python3 -m http.server 8199 -d demo     (page on http://localhost:8199)
 ```
 
-Open http://localhost:8099 in a browser with MetaMask Flask, press Connect, then follow steps 1 to 4. Use a second funded account as the sender in step 2, and in step 4 send to an address that is not the paying wallet (the snap blocks that).
+Open http://localhost:8199 in a browser with MetaMask Flask, press Connect, then follow steps 1 to 4. Use a second funded account as the sender in step 2, and in step 4 send to an address that is not the paying wallet (the snap blocks that).
 
 ## Results on Sepolia (5 Dec 2026)
 

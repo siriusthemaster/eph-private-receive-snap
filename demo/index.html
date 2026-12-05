@@ -54,7 +54,8 @@ ERC-6538 registry <code>0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538</code>, ERC-5
 
 <script src="page.bundle.js"></script>
 <script>
-const SNAP = 'local:http://localhost:8080';
+// default snap server port 8180 (8080 is often taken); override with ?snap=local:http://localhost:PORT
+const SNAP = new URLSearchParams(location.search).get('snap') || 'local:http://localhost:8180';
 const SEPOLIA = '0xaa36a7';
 const EXPLORER = 'https://sepolia.etherscan.io/tx/';
 const $ = (id) => document.getElementById(id);
