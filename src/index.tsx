@@ -324,8 +324,8 @@ export function migrationUi() {
         </Banner>
       </Box>
       <Footer>
-        <Button name="mig-keep">Keep my PIN</Button>
         <Button name="mig-new">Choose a new PIN (recommended)</Button>
+        <Button name="mig-keep">Keep my PIN</Button>
       </Footer>
     </Container>
   );

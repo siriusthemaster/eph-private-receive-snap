@@ -175,7 +175,7 @@ describe('migration from 0.4.x state', () => {
     const body = (await answerMigration(p, 'new')).toLowerCase();
     expect(body).toContain('choose a new pin (recommended)');
     expect(body).toContain('keep my pin');
-    expect(body.indexOf('mig-keep')).toBeLessThan(body.indexOf('mig-new'));
+    expect(body.indexOf('mig-new')).toBeLessThan(body.indexOf('mig-keep'));
     await (await pinDialog(p)).cancel?.();
     expect(await p).toRespondWithError(expect.objectContaining({ code: 4001 }));
   });
