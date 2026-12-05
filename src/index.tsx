@@ -319,13 +319,13 @@ export function migrationUi() {
         <Heading>Stronger PIN protection</Heading>
         <Text>Version 0.5 checks your PIN with a much slower function (scrypt with N = 2^18 instead of 2^14). If a site ever tricks you into signing the unlock message, each PIN guess now costs about 16 times more work and memory.</Text>
         <Text>Your keys change, so you get a new private receive address. Your old address keeps working: this snap still scans it, and you can withdraw its payments as before. Share the new address from now on and register it again in the registry.</Text>
-        <Banner title="Your old address keeps the old protection" severity="warning">
-          <Text>If you keep your PIN, a copied signature plus your old address still lets someone test PINs at the old speed, and that also opens the new keys. If your PIN is short or common, choose a new PIN for the new keys and withdraw old payments soon.</Text>
+        <Banner title="Choose a new PIN (recommended)" severity="warning">
+          <Text>A new PIN is the recommended choice. If you keep your PIN, a copied signature plus your old address still lets someone test PINs at the old speed, and that also opens the new keys. Keep my PIN stays available if you want it. Withdraw old payments soon either way.</Text>
         </Banner>
       </Box>
       <Footer>
         <Button name="mig-keep">Keep my PIN</Button>
-        <Button name="mig-new">Choose a new PIN</Button>
+        <Button name="mig-new">Choose a new PIN (recommended)</Button>
       </Footer>
     </Container>
   );

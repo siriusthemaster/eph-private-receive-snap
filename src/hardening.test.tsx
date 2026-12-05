@@ -165,6 +165,21 @@ describe('migration from 0.4.x state', () => {
     expect(t).toContain('version 0.5 needs one new unlock');
   });
 
+  it('the update dialog recommends Choose a new PIN as the default and still offers Keep my PIN', async () => {
+    const old = announce(OLD.meta, HEAD - 30_000);
+    const snap = await installSnap({ options: { state: state04(old) } as any });
+    mockWallet(snap);
+    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    await (await gi(p)).ok();
+    await answerPins(p);
+    const body = (await answerMigration(p, 'new')).toLowerCase();
+    expect(body).toContain('choose a new pin (recommended)');
+    expect(body).toContain('keep my pin');
+    expect(body.indexOf('mig-keep')).toBeLessThan(body.indexOf('mig-new'));
+    await (await pinDialog(p)).cancel?.();
+    expect(await p).toRespondWithError(expect.objectContaining({ code: 4001 }));
+  });
+
   it('Keep my PIN: new generation 3 address, old payment and new payments to both addresses are found and withdrawn with the right keys', async () => {
     const old = announce(OLD.meta, HEAD - 30_000);
     const snap = await installSnap({ options: { state: state04(old) } as any });

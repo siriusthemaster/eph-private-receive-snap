@@ -16,7 +16,7 @@ Pre-mainnet hardening from the self-audit (SNAP-1 to SNAP-4). Key generation 3 r
 
 ### Migration from 0.2.x, 0.3.0 and 0.4.x
 - Funds stay reachable. Generation 2 keys (the old address) come from the same signature and PIN as before, are derived at every unlock and are scanned and withdrawn as before. Payments show as "old address". Nothing is deleted.
-- The first unlock after the update explains the change and offers two choices. "Keep my PIN" gives the new keys the same PIN. "Choose a new PIN" gives only the new keys a new PIN; the old address then needs the old PIN, through "Open old address" on the home page. A copied signature plus your old public address still tests PINs at the old speed, and with a kept PIN that also opens the new keys, so a short or common PIN should be replaced.
+- The first unlock after the update explains the change and recommends "Choose a new PIN" as the default (it is the primary button). That gives only the new keys a new PIN; the old address then needs the old PIN, through "Open old address" on the home page. "Keep my PIN" stays available and gives the new keys the same PIN. A copied signature plus your old public address still tests PINs at the old speed, and with a kept PIN that also opens the new keys.
 - If the unlock gives keys that do not match the stored old address, the existing "Different keys" confirmation is shown first and payments are cleared only if the user agrees.
 - Sessions from 0.2.x to 0.4.x are dropped on update with a note (payments, cursors and the registry state are kept).
 - You get a new receive address. Share it and register it again (the old registry entry still points at the old address). The registration check shows the old entry as "old address".

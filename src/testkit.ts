@@ -73,6 +73,9 @@ export async function answerMigration(pending: PendingRequest, choice: 'keep' | 
   const ui = (await pending.getInterface()) as unknown as PinUi;
   const text = JSON.stringify(ui.content);
   expect(text).toContain('Stronger PIN protection');
+  expect(text).toContain('Choose a new PIN (recommended)');
+  expect(text).toContain('A new PIN is the recommended choice');
+  expect(text).toContain('Keep my PIN');
   await ui.clickElement(choice === 'keep' ? 'mig-keep' : 'mig-new');
   return text;
 }
