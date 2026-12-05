@@ -27,7 +27,7 @@ npm: [`eph-private-receive-snap`](https://www.npmjs.com/package/eph-private-rece
 
 ## How your keys work
 - **Unlock** with one of your MetaMask accounts and a **PIN** you choose (at least 10 characters, plain keyboard characters). The PIN is typed in a masked field. New keys ask twice and warn about weak PINs.
-- MetaMask shows a sign request with a fixed text (`unlock my private receive keys (v2)`, plus the package domain and chain id 1). The text does **not** contain your PIN. You sign it twice. The snap checks that both signatures are identical (deterministic signing) and that they come from the chosen account, then derives your keys inside the snap with scrypt (N=2^18, about one second and 256 MiB per guess) over the PIN and the canonical signature (`r` and low-s `s`).
+- MetaMask shows a sign request with a fixed text (`unlock my private receive keys (v2)`, plus the package domain and chain id 1). The text does **not** contain your PIN. You sign it twice. The snap checks that both signatures are identical (deterministic signing) and that they come from the chosen account, then derives your keys inside the snap with scrypt (N=2^18, about one second and 256 MiB per guess) over the PIN and the canonical signature (`r` and low-s `s`). Chain id 1 is fixed on purpose so the same account and PIN derive the same keys on every network, including Sepolia; this is a message signature (`personal_sign`), not a transaction.
 - **Restore on any device:** same account + same PIN = same keys and the same receive address. No seed phrase export, no backup file.
 - **If you lose the PIN,** payments received here cannot be opened. Write it down.
 - **Lock** removes the keys from the snap. Your payments stay on-chain; unlock again with the same account and PIN. The snap also locks itself after 5, 15 (default), 60 or 240 minutes without use; change it in the settings on the home page.
@@ -149,6 +149,15 @@ npm test              # snaps-jest unit + integration, fast-check properties, vi
 npm run build         # dist/bundle.js, updates the manifest shasum
 npm run verify:bundle # no key-management APIs in the bundle, exact permission set, manifest consistency
 ```
+
+## Live Sepolia run (5 Dec 2026)
+A complete scheme 3 register, pay, announce, scan and withdraw through the snap in MetaMask Flask. Each transaction has status 1 on Sepolia. Full notes are in [demo/README.md](demo/README.md).
+
+- Register: [0xf62a7b367e3e994c...](https://sepolia.etherscan.io/tx/0xf62a7b367e3e994cf04904c18cac2a9c26dcb7fdedfc0f0ef847e2d4fb1cb580)
+- Pay 0.001 ETH (block 12277655): [0xa0088efca31eca89...](https://sepolia.etherscan.io/tx/0xa0088efca31eca898bb4fd35c2ff6ce7a8500725dacdaa14d61b34a34a0ea98b)
+- Announce (block 12277657): [0x3d561486310821bb...](https://sepolia.etherscan.io/tx/0x3d561486310821bb3b6d7fed23f6141c04b3a10c7f302907c8e653778f6cbd56)
+- One-time address, found by scan (39 announcements checked): [0xeC9C38c6820F51e04eAAAcd2f5Dd62d02F798E94](https://sepolia.etherscan.io/address/0xeC9C38c6820F51e04eAAAcd2f5Dd62d02F798E94)
+- Withdraw 0.000979 ETH (block 12277673): [0xaad29073efc41da2...](https://sepolia.etherscan.io/tx/0xaad29073efc41da2ca119a77997da6e5614108bc8b74222536a68fb184fe9d25)
 
 ## Status
 Version 0.5.0 (unreleased). 0.3.0 is on npm. No third-party audit (not required by MetaMask for snaps that do not use key-management APIs). See [SECURITY.md](SECURITY.md) and [THREAT_MODEL.md](THREAT_MODEL.md). Coming from 0.2.0 or later? Unlock again; you get a new receive address and your old one keeps working (see above).

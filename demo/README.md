@@ -78,10 +78,20 @@ Step 3 is a read (`eth_getLogs`), so it costs no gas. Both runs found the paymen
 - Registration writes 40 new storage slots, about 4.56M gas on Sepolia. Under classic mainnet pricing that is roughly 1M gas. It is paid once per recipient.
 - The spend uses the node's gas estimate as the limit with fee cap equal to tip cap, as the snap does. The estimate was 2,791 gas above what the transfer used, so about 6 gwei of dust stays on the one-time address.
 
+## Live Sepolia run (5 Dec 2026)
+
+A complete scheme 3 payment through the real snap in MetaMask Flask on Sepolia, verified on a public Sepolia RPC (each transaction has status 1). The scan checked 39 announcements and found the payment.
+
+- Register (`registerKeys(3)` in the canonical ERC-6538 registry): [0xf62a7b367e3e994c...](https://sepolia.etherscan.io/tx/0xf62a7b367e3e994cf04904c18cac2a9c26dcb7fdedfc0f0ef847e2d4fb1cb580)
+- Pay 0.001 ETH to the one-time address (block 12277655): [0xa0088efca31eca89...](https://sepolia.etherscan.io/tx/0xa0088efca31eca898bb4fd35c2ff6ce7a8500725dacdaa14d61b34a34a0ea98b)
+- Announce (schemeId 3, block 12277657): [0x3d561486310821bb...](https://sepolia.etherscan.io/tx/0x3d561486310821bb3b6d7fed23f6141c04b3a10c7f302907c8e653778f6cbd56)
+- One-time address, found by scan (39 announcements checked): [0xeC9C38c6820F51e04eAAAcd2f5Dd62d02F798E94](https://sepolia.etherscan.io/address/0xeC9C38c6820F51e04eAAAcd2f5Dd62d02F798E94)
+- Withdraw 0.000979 ETH from the one-time address (block 12277673): [0xaad29073efc41da2...](https://sepolia.etherscan.io/tx/0xaad29073efc41da2ca119a77997da6e5614108bc8b74222536a68fb184fe9d25)
+
 ## Known limitations
 
 - Sepolia only. Scheme 3 in the snap is a testnet preview, and neither the snap nor the SDK is audited.
-- The command line run uses the snap's modules and its exact key derivation in Node with a local wallet key. The Flask page drives the real snap, but its run in Flask is still to be done.
+- The command line run uses the snap's modules and its exact key derivation in Node with a local wallet key. The Flask page drives the real snap; a complete live run in MetaMask Flask is recorded under Live Sepolia run (5 Dec 2026).
 - The spend needs ETH on the one-time address for gas, so a token-only payment cannot be swept without first sending ETH there, which links the two. EIP-7702 or a paymaster would fix that.
 - `scanPqPayments` tells the calling site which one-time addresses belong to the user. It asks first, and it is meant for the user's own page.
 - Registering is public: the registering account is visibly a stealth receiver. Payments to it stay unlinked.
