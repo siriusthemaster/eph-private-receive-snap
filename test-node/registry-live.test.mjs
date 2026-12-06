@@ -24,6 +24,8 @@ async function rpc(urls, method, params) {
       const r = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
       const j = await r.json();
       if (j.error) throw new Error(j.error.message);
+      // A node may return JSON-RPC success with a null result (pruned receipt, unknown tx). Try the next URL.
+      if (j.result == null) throw new Error(`${method} returned null`);
       return j.result;
     } catch (e) { last = e; }
   }
@@ -55,7 +57,14 @@ test('live Sepolia: registerKeys tx input equals the snap calldata, registry and
   const commitment = R.decodeCommitment(await call(SEPOLIA_RPCS, R.commitmentOfCall(R.PQ_REGISTRY, FLASK)));
   assert.match(commitment, /^0x[0-9a-f]{64}$/u);
   const head = parseInt(await rpc(SEPOLIA_RPCS, 'eth_blockNumber', []), 16);
-  const resolved = await R.resolveCommittedMetaAddress(R.httpRpc(SEPOLIA_RPCS[0]), { registry: R.PQ_REGISTRY, registrant: FLASK, fromBlock: R.COMMITMENTS_DEPLOY_BLOCK, toBlock: head, chunk: 50_000 });
+  let resolved, resolveErr;
+  for (const url of SEPOLIA_RPCS) {
+    try {
+      resolved = await R.resolveCommittedMetaAddress(R.httpRpc(url), { registry: R.PQ_REGISTRY, registrant: FLASK, fromBlock: R.COMMITMENTS_DEPLOY_BLOCK, toBlock: head, chunk: 50_000 });
+      break;
+    } catch (e) { resolveErr = e; }
+  }
+  if (!resolved) throw resolveErr;
   assert.ok(resolved);
   assert.equal(resolved.commitment.toLowerCase(), commitment.toLowerCase());
   console.log(`live Sepolia: scheme 1 ${entry.meta.slice(0, 12)}..., gasUsed ${parseInt(rc.gasUsed, 16)}, commitment ${commitment.slice(0, 12)}... verified`);
