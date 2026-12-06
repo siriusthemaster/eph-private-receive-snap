@@ -11,7 +11,7 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { pqMasterFromSignatureAndPin } from './pq';
 import { keysFromSignatureAndPin, keysMessage, keysV3FromSignatureAndPin, storedKeyMaterial } from './sigkeys';
 import { ANNOUNCEMENT_TOPIC, encodeAnnouncementData, generateStealthAddress } from './stealth';
-import { TEST_PIN, TEST_PRIV, addressOf, answerMigration, answerPins, enterPin, keysFromSeed, mockWallet, pinDialog, shareAndUnlock, signPersonal, trackChain } from './testkit';
+import { TEST_PIN, TEST_PRIV, addressOf, answerMigration, answerPins, enterPin, keysFromSeed, mockWallet, pinDialog, setupAndUnlock, signPersonal, trackChain, finishSetup, metaOf } from './testkit';
 import { decodeSignedTx1559 } from './tx';
 
 const text = (x: unknown) => JSON.stringify(x).toLowerCase();
@@ -109,7 +109,7 @@ describe('masked PIN dialog', () => {
   it('first setup: two password inputs, no plain prompt, PIN never in the dialog content or in a signed message', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     const ui = await pinDialog(p);
     const c = JSON.stringify(ui.content);
@@ -117,8 +117,7 @@ describe('masked PIN dialog', () => {
     expect(c).toContain('"name":"pin2","type":"password"');
     expect(c).not.toContain('"type":"text"');
     await enterPin(ui);
-    const res: any = await p;
-    expect(res.response.result.metaAddress).toBe(`st:eth:${NEW.keys.meta}`);
+    expect(metaOf(await finishSetup(p))).toBe(NEW.keys.meta);
     expect(w.signed).toEqual([keysMessage(), keysMessage()]);
     expect(text((await snap.onHomePage()).getInterface().content)).not.toContain(TEST_PIN);
   });
@@ -126,21 +125,21 @@ describe('masked PIN dialog', () => {
   it('a later unlock asks for the PIN once (masked), and shows no weak PIN warning', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    await shareAndUnlock(snap);
+    await setupAndUnlock(snap);
     await (await snap.onHomePage()).getInterface().clickElement('lock');
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     const ui = await pinDialog(p);
     expect(JSON.stringify(ui.content)).toContain('"name":"pin","type":"password"');
     expect(JSON.stringify(ui.content)).not.toContain('"name":"pin2"');
     await enterPin(ui);
-    expect(((await p) as any).response.result.metaAddress).toBe(`st:eth:${NEW.keys.meta}`);
+    expect(metaOf(await finishSetup(p))).toBe(NEW.keys.meta);
   });
 
   it('weak PIN at setup: warning plus a checkbox, nothing signed until the user ticks it', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await answerPins(p, '1234567890');
     const ui = await pinDialog(p);
@@ -149,8 +148,7 @@ describe('masked PIN dialog', () => {
     expect(w.signed).toHaveLength(0);
     await ui.clickElement('weakOk');
     await (await pinDialog(p)).clickElement('pin-submit');
-    const res: any = await p;
-    expect(res.response.result.metaAddress).toBe(`st:eth:${keysV3FromSignatureAndPin(SIG, '1234567890').keys.meta}`);
+    expect(metaOf(await finishSetup(p))).toBe(keysV3FromSignatureAndPin(SIG, '1234567890').keys.meta);
     expect(w.signed).toHaveLength(2);
   });
 });
@@ -169,7 +167,7 @@ describe('migration from 0.4.x state', () => {
     const old = announce(OLD.meta, HEAD - 30_000);
     const snap = await installSnap({ options: { state: state04(old) } as any });
     mockWallet(snap);
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await answerPins(p);
     const body = (await answerMigration(p, 'new')).toLowerCase();
@@ -177,14 +175,14 @@ describe('migration from 0.4.x state', () => {
     expect(body).toContain('keep my pin');
     expect(body.indexOf('mig-new')).toBeLessThan(body.indexOf('mig-keep'));
     await (await pinDialog(p)).cancel?.();
-    expect(await p).toRespondWithError(expect.objectContaining({ code: 4001 }));
+    expect(await finishSetup(p)).toContain('Cancelled.');
   });
 
   it('Keep my PIN: new generation 3 address, old payment and new payments to both addresses are found and withdrawn with the right keys', async () => {
     const old = announce(OLD.meta, HEAD - 30_000);
     const snap = await installSnap({ options: { state: state04(old) } as any });
     mockWallet(snap);
-    const meta = await shareAndUnlock(snap, TEST_PIN, 'keep');
+    const meta = await setupAndUnlock(snap, TEST_PIN, 'keep');
     expect(meta).toBe(NEW.keys.meta);
     expect(meta).not.toBe(OLD.meta);
     const toNew = announce(NEW.keys.meta, HEAD - 500, `0x${'01'.repeat(32)}`);
@@ -218,7 +216,7 @@ describe('migration from 0.4.x state', () => {
     const old = announce(OLD.meta, HEAD - 30_000);
     const snap = await installSnap({ options: { state: state04(old) } as any });
     mockWallet(snap);
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await answerPins(p);
     const mig = await answerMigration(p, 'new');
@@ -226,7 +224,7 @@ describe('migration from 0.4.x state', () => {
     const ui = await pinDialog(p);
     expect(text(ui.content)).toContain('choose a new pin for your new keys');
     await enterPin(ui, NEW_PIN);
-    expect(((await p) as any).response.result.metaAddress).toBe(`st:eth:${NEW2.keys.meta}`);
+    expect(metaOf(await finishSetup(p))).toBe(NEW2.keys.meta);
     const { sent } = ethWorld(snap, [], { [old.s.stealthAddress.toLowerCase()]: 10n ** 15n });
     // same session: the old address is open (it was opened with the old PIN a moment ago)
     let home = await snap.onHomePage();
@@ -235,7 +233,7 @@ describe('migration from 0.4.x state', () => {
     await home.getInterface().clickElement('wd-back');
     await home.getInterface().clickElement('lock');
     // new PIN: current keys only, old address closed
-    expect(await shareAndUnlock(snap, NEW_PIN)).toBe(NEW2.keys.meta);
+    expect(await setupAndUnlock(snap, NEW_PIN)).toBe(NEW2.keys.meta);
     home = await snap.onHomePage();
     const body = text(home.getInterface().content);
     expect(body).toContain('it opens with your old pin');
@@ -246,25 +244,25 @@ describe('migration from 0.4.x state', () => {
     await home.getInterface().clickElement('wd-back');
     await home.getInterface().clickElement('lock');
     // the old PIN does not unlock the current keys and says why
-    const q = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const q = snap.onInstall();
     await (await gi(q)).ok();
     await answerPins(q, TEST_PIN);
-    expect(await q).toRespondWithError(expect.objectContaining({ message: expect.stringContaining('This is your old PIN') }));
+    expect(await finishSetup(q)).toContain('This is your old PIN');
   });
 
   it('cancelling during the migration changes nothing: still 0.4 state, payments kept, asked again next time', async () => {
     const old = announce(OLD.meta, HEAD - 30_000);
     const snap = await installSnap({ options: { state: state04(old) } as any });
     const w = mockWallet(snap);
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await answerPins(p);
     await answerMigration(p, 'new');
     await (await pinDialog(p)).cancel?.();
-    expect(await p).toRespondWithError(expect.objectContaining({ code: 4001 }));
+    expect(await finishSetup(p)).toContain('Cancelled.');
     expect(w.signed).toHaveLength(2);
     expect(text((await snap.onHomePage()).getInterface().content)).toContain('locked.');
-    expect(await shareAndUnlock(snap, TEST_PIN, 'keep')).toBe(NEW.keys.meta);
+    expect(await setupAndUnlock(snap, TEST_PIN, 'keep')).toBe(NEW.keys.meta);
     ethWorld(snap, [], { [old.s.stealthAddress.toLowerCase()]: 10n ** 15n });
     expect(text((await snap.onHomePage()).getInterface().content)).toContain('ethereum, old address');
   });
@@ -273,20 +271,20 @@ describe('migration from 0.4.x state', () => {
     const old = announce(OLD.meta, HEAD - 30_000);
     const snap = await installSnap({ options: { state: state04(old) } as any });
     mockWallet(snap);
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await answerPins(p, NEW_PIN);
     const warn = await gi(p);
     expect(text(warn.content)).toContain('different keys than last time');
     await warn.ok();
-    expect(((await p) as any).response.result.metaAddress).toBe(`st:eth:${NEW2.keys.meta}`);
+    expect(metaOf(await finishSetup(p))).toBe(NEW2.keys.meta);
     expect(text((await snap.onHomePage()).getInterface().content)).toContain('no payments found yet');
   });
 
   it('fresh install (restore on a new device): payments to the old address are still found and withdrawable', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    await shareAndUnlock(snap);
+    await setupAndUnlock(snap);
     const toOld = announce(OLD.meta, HEAD - 400);
     const { sent } = ethWorld(snap, [toOld.log], { [toOld.s.stealthAddress.toLowerCase()]: 10n ** 15n });
     const home = await snap.onHomePage();
@@ -304,7 +302,7 @@ describe('idle auto-lock', () => {
     const t = text((await snap.onHomePage()).getInterface().content);
     expect(t).toContain('locked after 15 minutes without use');
     // a dapp request now needs the PIN again
-    expect(await shareAndUnlock(snap)).toBe(NEW.keys.meta);
+    expect(await setupAndUnlock(snap)).toBe(NEW.keys.meta);
     expect(w.signed).toHaveLength(2);
   });
 
@@ -312,9 +310,9 @@ describe('idle auto-lock', () => {
     const snap = await installSnap({ options: { state: state05(Date.now() - 14 * 60_000) } as any });
     const w = mockWallet(snap);
     expect(text((await snap.onHomePage()).getInterface().content)).toContain(`st:eth:${NEW.keys.meta}`);
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
-    expect(((await p) as any).response.result.metaAddress).toBe(`st:eth:${NEW.keys.meta}`);
+    expect(metaOf(await finishSetup(p))).toBe(NEW.keys.meta);
     expect(w.signed).toHaveLength(0);
   });
 
@@ -341,7 +339,7 @@ describe('idle auto-lock', () => {
   it('the home page setting changes the window', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    await shareAndUnlock(snap);
+    await setupAndUnlock(snap);
     const home = await snap.onHomePage();
     await home.getInterface().selectInDropdown('autoLockMin', '60');
     await home.getInterface().clickElement('settings-save');
@@ -355,7 +353,7 @@ describe('RPC privacy options', () => {
   it('decoy reads: balances of other one-time addresses are read too, in random order, and never shown or stored as ours', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    const meta = await shareAndUnlock(snap);
+    const meta = await setupAndUnlock(snap);
     const ours = announce(meta, HEAD - 500);
     const others = Array.from({ length: 8 }, (_, i) => announce(keysFromSeed(`0x${(i + 16).toString(16).padStart(2, '0').repeat(32)}`).meta, HEAD - 400 + i, `0x${(i + 16).toString(16).repeat(64)}`));
     const { calls } = ethWorld(snap, [ours.log, ...others.map((o) => o.log)], { [ours.s.stealthAddress.toLowerCase()]: 10n ** 15n });
@@ -375,7 +373,7 @@ describe('RPC privacy options', () => {
   it('decoys off (default): only our own balance is read', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    const meta = await shareAndUnlock(snap);
+    const meta = await setupAndUnlock(snap);
     const ours = announce(meta, HEAD - 500);
     const other = announce(keysFromSeed(`0x${'21'.repeat(32)}`).meta, HEAD - 400);
     const { calls } = ethWorld(snap, [ours.log, other.log], {});
@@ -388,7 +386,7 @@ describe('RPC privacy options', () => {
   it('manual broadcast: the withdrawal is signed in the snap and shown, never sent through the RPC', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    const meta = await shareAndUnlock(snap);
+    const meta = await setupAndUnlock(snap);
     const ours = announce(meta, HEAD - 500);
     const { calls, sent } = ethWorld(snap, [ours.log], { [ours.s.stealthAddress.toLowerCase()]: 10n ** 15n });
     const home = await snap.onHomePage();

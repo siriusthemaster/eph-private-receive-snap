@@ -11,10 +11,9 @@ import { COMMITMENTS_SEPOLIA, COMMITTED_TOPIC } from '@ephmoney/stealth-receive/
 import { pqKeysFromMaster, pqMasterFromSignatureAndPin } from './pq';
 import { keysFromSignatureAndPin, keysMessage } from './sigkeys';
 import { keysV3FromSignatureAndPin } from './sigkeys';
-import { TEST_PIN, TEST_PRIV, addressOf, answerPins, keysFromSeed, mockWallet, shareAndUnlock, signPersonal, trackChain } from './testkit';
+import { TEST_PIN, TEST_PRIV, addressOf, keysFromSeed, mockWallet, setupAndUnlock, signPersonal, trackChain } from './testkit';
 import { namehash } from './registry';
 
-const gi = async (p: any): Promise<any> => p.getInterface();
 const text = (x: unknown) => JSON.stringify(x).toLowerCase();
 const SIG = signPersonal(TEST_PRIV, keysMessage());
 // 0.5.0+: current keys are generation 3; OLD1 / OLD_PQ are the generation 2 keys (the old address, still scanned).
@@ -88,109 +87,74 @@ function world(snap: any, reg: Reg, commits: Record<string, { meta: string; bloc
   return { chain, calls };
 }
 
-describe('getRegisterKeysTx', () => {
-  it('confirm + unlock, then registerKeys(1, own meta) for the canonical registry on the chosen network; the snap sends nothing', async () => {
-    const snap = await installSnap();
-    const w = mockWallet(snap);
-    const { chain, calls } = world(snap, {});
-    const p = snap.request({ method: 'getRegisterKeysTx', origin: 'https://ephemeral.money', params: { chain: 'sepolia' } });
-    const c = await gi(p);
-    expect(c.type).toBe('confirmation');
-    const dialog = text(c.content);
-    expect(dialog).toContain('https://ephemeral.money');
-    expect(dialog).toContain('sepolia');
-    expect(dialog).toContain('public on-chain');
-    expect(dialog).toContain('0x6538e6bf4b0ebd30a8ea093027ac2422ce5d6538');
-    await c.ok();
-    await answerPins(p);
-    const res: any = await p;
-    const r = res.response.result;
-    expect(r.schemeId).toBe(1);
-    expect(r.chainId).toBe(SEP);
-    expect(r.registry).toBe('0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538');
-    expect(r.metaAddress).toBe(`st:eth:${S1.meta}`);
-    expect(r.tx).toEqual({ to: '0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538', value: '0x0', data: `0x${sel('registerKeys(uint256,bytes)')}${word('1')}${word('40')}${word('42')}${S1.meta.slice(2).padEnd(192, '0')}` });
+async function unlockedHome(reg: Reg, commits: Record<string, { meta: string; block: number }> = {}, opts: Parameters<typeof world>[3] = {}) {
+  const snap = await installSnap();
+  const w = mockWallet(snap);
+  await setupAndUnlock(snap);
+  const m = world(snap, reg, commits, opts);
+  const home = await snap.onHomePage();
+  return { snap, home, w, ...m };
+}
+
+async function lookUp(home: any, q: string, chain?: string) {
+  const ui = home.getInterface();
+  await ui.typeInField('q', q);
+  if (chain) await ui.selectInDropdown('lookupChain', chain);
+  await ui.clickElement('lookup');
+  return text(home.getInterface().content);
+}
+
+describe('register from the home page (0.6.0: no dapp API)', () => {
+  it('shows registerKeys(1, own meta) for the canonical registry on the chosen network; the snap sends nothing', async () => {
+    const { home, w, chain, calls } = await unlockedHome({ [SEP]: {} });
+    await home.getInterface().selectInDropdown('regChain', 'sepolia');
+    await home.getInterface().clickElement('reg-check');
+    const body = text(home.getInterface().content);
+    expect(body).toContain('to register on sepolia');
+    expect(body).toContain('0x6538e6bf4b0ebd30a8ea093027ac2422ce5d6538');
+    expect(body).toContain('this snap never sends it');
+    expect(body).toContain(S1.meta.toLowerCase());
+    const data = `0x${sel('registerKeys(uint256,bytes)')}${word('1')}${word('40')}${word('42')}${S1.meta.slice(2).padEnd(192, '0')}`;
+    expect(body).toContain(data.toLowerCase());
     expect(w.signed).toEqual([keysMessage(), keysMessage()]);
-    expect(chain.switches).toHaveLength(0);
     expect(calls.some((x) => x.method === 'eth_sendTransaction' || x.method === 'eth_sendRawTransaction')).toBe(false);
-    const body = text(res.response);
-    for (const s of secrets()) expect(body).not.toContain(s);
+    void chain;
+    for (const x of secrets()) expect(body).not.toContain(x);
   });
 
-  it('defaults to Ethereum, and rejecting the dialog returns 4001 with no unlock', async () => {
-    const snap = await installSnap();
-    const w = mockWallet(snap);
-    world(snap, {});
-    const p = snap.request({ method: 'getRegisterKeysTx', origin: 'https://evil.example' });
-    const c = await gi(p);
-    expect(text(c.content)).toContain('on ethereum');
-    await c.cancel();
-    const res: any = await p;
-    expect(res.response.error.code).toBe(4001);
-    expect(w.signed).toHaveLength(0);
-  });
-
-  it('an unknown network is refused before any dialog', async () => {
-    const snap = await installSnap();
-    mockWallet(snap);
-    const res: any = await snap.request({ method: 'getRegisterKeysTx', origin: 'https://ephemeral.money', params: { chain: 'goerli' } });
-    expect(String(res.response.error.message)).toContain('Unknown network');
+  it('defaults to Ethereum', async () => {
+    const { home } = await unlockedHome({});
+    expect(text(home.getInterface().content)).toContain('to register on ethereum');
   });
 });
 
-describe('lookupMetaAddress', () => {
-  it('address on Sepolia: scheme 1 entry, and the scheme 3 commitment with bytes verified from the log', async () => {
-    const snap = await installSnap();
-    const { chain } = world(snap, { [SEP]: { [`${BOB_ADDR}:1`]: BOB.meta } }, { [BOB_ADDR]: { meta: BOB_PQ.metaAddress, block: 12_300_000 } });
-    const res: any = await snap.request({ method: 'lookupMetaAddress', origin: 'https://ephemeral.money', params: { query: BOB_ADDR, chain: 'sepolia' } });
-    const r = res.response.result;
-    expect(r.chainId).toBe(11155111);
-    expect(r.address.toLowerCase()).toBe(BOB_ADDR);
-    expect(r.scheme1).toEqual({ status: 'ok', meta: BOB.meta, uri: `st:eth:${BOB.meta}` });
-    expect(r.scheme3).toEqual({ status: 'none' });
-    expect(r.commitment.value).toBe(BOB_PQ.commitment);
-    expect(r.commitment.verified).toBe(true);
-    expect(r.commitment.uri).toBe(BOB_PQ.metaUri);
-    expect(chain.switches).toEqual([SEP]);
-  });
-
-  it('a commitment whose log bytes do not match is reported as set but not verified, the wrong bytes are never returned', async () => {
-    const snap = await installSnap();
+describe('look up from the home page', () => {
+  it('a commitment whose log bytes do not match is shown as set but not verified, the wrong bytes are never shown', async () => {
     // commitmentOf answers for BOB_PQ, but the only log carries other (valid) scheme 3 bytes
-    world(snap, {}, { [BOB_ADDR]: { meta: BOB_PQ.metaAddress, block: 12_300_000 } }, { logBytes: PQ.metaAddress });
-    const res: any = await snap.request({ method: 'lookupMetaAddress', origin: 'https://ephemeral.money', params: { query: BOB_ADDR, chain: 'sepolia' } });
-    const r = res.response.result;
-    expect(r.commitment.value).toBe(BOB_PQ.commitment);
-    expect(r.commitment.verified).toBe(false);
-    expect(r.commitment.uri).toBeUndefined();
-    expect(text(r)).not.toContain(PQ.metaAddress.slice(2, 200).toLowerCase());
+    const { home } = await unlockedHome({}, { [BOB_ADDR]: { meta: BOB_PQ.metaAddress, block: 12_300_000 } }, { logBytes: PQ.metaAddress });
+    const body = await lookUp(home, BOB_ADDR, 'sepolia');
+    expect(body).toContain('scheme 3 commitment (sepolia sketch): set');
+    expect(body).not.toContain('address found and verified');
+    expect(body).toContain(BOB_PQ.commitment.toLowerCase());
+    expect(body).not.toContain('full address registered');
   });
 
   it('ENS name: resolved on Ethereum, registry read on the chosen network; full scheme 3 bytes are validated', async () => {
-    const snap = await installSnap();
-    const { chain } = world(snap, { '0x2105': { [`${BOB_ADDR}:1`]: BOB.meta, [`${BOB_ADDR}:3`]: BOB_PQ.metaAddress } });
-    const res: any = await snap.request({ method: 'lookupMetaAddress', origin: 'https://ephemeral.money', params: { query: 'Bob.eth', chain: 'base' } });
-    const r = res.response.result;
-    expect(r.ensName).toBe('bob.eth');
-    expect(r.address.toLowerCase()).toBe(BOB_ADDR);
-    expect(r.chain).toBe('Base');
-    expect(r.scheme1.status).toBe('ok');
-    expect(r.scheme3).toEqual({ status: 'ok', uri: BOB_PQ.metaUri });
-    expect(r.commitment).toBeUndefined();
-    expect(chain.switches).toEqual(['0x2105']); // starts on Ethereum for ENS, then switches to Base
+    const { home, chain } = await unlockedHome({ '0x2105': { [`${BOB_ADDR}:1`]: BOB.meta, [`${BOB_ADDR}:3`]: BOB_PQ.metaAddress } });
+    const body = await lookUp(home, 'Bob.eth', 'base');
+    expect(body).toContain('result on base for bob.eth');
+    expect(body).toContain('scheme 1 (secp256k1, erc-5564): registered');
+    expect(body).toContain('full address registered');
+    expect(body).toContain(BOB_PQ.metaUri.toLowerCase());
+    expect(chain.switches).toContain('0x2105');
   });
 
   it('unknown ENS name, invalid entries and a network without the registry give clear answers', async () => {
-    const snap = await installSnap();
-    world(snap, { '0x1': { [`${BOB_ADDR}:1`]: `0x${('02' + 'ff'.repeat(32)).repeat(2)}` } }, {}, { noRegistryOn: ['0x1237'] });
-    const a: any = await snap.request({ method: 'lookupMetaAddress', origin: 'https://x.example', params: { query: 'nobody.eth' } });
-    expect(String(a.response.error.message)).toContain('nobody.eth has no ENS resolver');
-    const b: any = await snap.request({ method: 'lookupMetaAddress', origin: 'https://x.example', params: { query: BOB_ADDR } });
-    expect(b.response.result.scheme1).toEqual({ status: 'invalid', bytes: 66 });
-    const c: any = await snap.request({ method: 'lookupMetaAddress', origin: 'https://x.example', params: { query: BOB_ADDR, chain: 'rh' } });
-    expect(String(c.response.error.message)).toContain('not deployed on Robinhood Chain');
-    const d: any = await snap.request({ method: 'lookupMetaAddress', origin: 'https://x.example', params: { query: '0x12' } });
-    expect(String(d.response.error.message)).toContain('not a valid address');
+    const { home } = await unlockedHome({ '0x1': { [`${BOB_ADDR}:1`]: `0x${('02' + 'ff'.repeat(32)).repeat(2)}` } }, {}, { noRegistryOn: ['0x1237'] });
+    expect(await lookUp(home, 'nobody.eth', 'eth')).toContain('nobody.eth has no ens resolver');
+    expect(await lookUp(home, BOB_ADDR, 'eth')).toContain('the registry holds invalid bytes, do not pay to them');
+    expect(await lookUp(home, BOB_ADDR, 'rh')).toContain('not deployed on robinhood chain');
+    expect(await lookUp(home, '0x12', 'eth')).toContain('not a valid address');
   });
 });
 
@@ -198,7 +162,7 @@ describe('registry on the home page', () => {
   async function unlocked(reg: Reg, commits: Record<string, { meta: string; block: number }> = {}) {
     const snap = await installSnap();
     mockWallet(snap);
-    await shareAndUnlock(snap);
+    await setupAndUnlock(snap);
     const m = world(snap, reg, commits);
     const home = await snap.onHomePage();
     return { snap, home, ...m };

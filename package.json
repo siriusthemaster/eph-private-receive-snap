@@ -1,6 +1,6 @@
 {
   "name": "eph-private-receive-snap",
-  "version": "0.6.0-pq",
+  "version": "0.6.0",
   "description": "Receive ETH and tokens privately in MetaMask with ERC-5564 stealth addresses. Keys come from one wallet signature plus your PIN.",
   "license": "(MIT-0 OR Apache-2.0)",
   "main": "./dist/bundle.js",

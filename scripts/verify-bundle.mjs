@@ -16,11 +16,12 @@ for (const [f, s] of src) {
   if (/TODO|FIXME|XXX/u.test(s)) fail.push(`${f} has a to-do comment`);
   for (const bad of ['snap_getEntropy', 'getBip32', 'getBip44', 'manageAccounts']) if (s.includes(`'${bad}`) || s.includes(`"${bad}`)) fail.push(`${f} calls ${bad}`);
 }
-const expected = ['endowment:rpc', 'endowment:page-home', 'endowment:lifecycle-hooks', 'endowment:ethereum-provider', 'snap_dialog', 'snap_manageState'].sort();
+// 0.6.0: open permissions only (no endowment:rpc, usable without allowlisting)
+const expected = ['endowment:page-home', 'endowment:lifecycle-hooks', 'endowment:ethereum-provider', 'snap_dialog', 'snap_manageState'].sort();
 const got = Object.keys(manifest.initialPermissions).sort();
 if (JSON.stringify(got) !== JSON.stringify(expected)) fail.push(`permissions ${got} != ${expected}`);
-const rpc = manifest.initialPermissions['endowment:rpc'];
-if (!(rpc.dapps === true && rpc.snaps === false)) fail.push('endowment:rpc must be dapps:true snaps:false');
+if ('endowment:rpc' in manifest.initialPermissions) fail.push('endowment:rpc must not be requested');
+if (/onRpcRequest/u.test(bundle)) fail.push('bundle exports onRpcRequest');
 if (manifest.version !== pkg.version) fail.push('version mismatch package.json vs manifest');
 if (manifest.source.location.npm.packageName !== pkg.name) fail.push('packageName mismatch');
 if (manifest.repository.url !== pkg.repository.url) fail.push('repository url mismatch');

@@ -85,9 +85,30 @@ export function currentKeys(pin = TEST_PIN, priv = TEST_PRIV) {
   return keysV3FromSignatureAndPin(signPersonal(priv, keysMessage()), pin);
 }
 
-/** getMetaAddress with confirm + unlock (and, for state from 0.4.x, the migration choice). Returns the bare 0x meta-address. */
-export async function shareAndUnlock(snap: MockableSnap, pin = TEST_PIN, migrate?: 'keep' | { newPin: string }): Promise<string> {
-  const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+/**
+ * 0.6.0 has no dapp API (open permissions only), so tests unlock through the setup dialog the snap shows after install. It runs the
+ * same unlock() as the home page Unlock button (a dialog opened from a home page click cannot be answered inside snaps-jest).
+ * Resolves the final alert and returns its content as text.
+ */
+export async function finishSetup(pending: PendingRequest): Promise<string> {
+  const ui = (await pending.getInterface()) as unknown as DialogUi & { content: unknown };
+  const t = JSON.stringify(ui.content);
+  expect(ui.type).toBe('alert');
+  await ui.ok();
+  await pending;
+  return t;
+}
+
+/** The bare 0x meta-address from the setup alert. */
+export function metaOf(setupText: string): string {
+  const m = /st:eth:(0x[0-9a-f]{132})/u.exec(setupText);
+  if (!m) throw new Error(`no receive address in: ${setupText.slice(0, 300)}`);
+  return m[1]!;
+}
+
+/** Setup dialog: confirm, PIN (and, for state from 0.4.x, the migration choice). Returns the bare 0x meta-address. */
+export async function setupAndUnlock(snap: MockableSnap, pin = TEST_PIN, migrate?: 'keep' | { newPin: string }): Promise<string> {
+  const p = snap.onInstall();
   const c = (await p.getInterface()) as unknown as DialogUi;
   expect(c.type).toBe('confirmation');
   await c.ok();
@@ -97,8 +118,7 @@ export async function shareAndUnlock(snap: MockableSnap, pin = TEST_PIN, migrate
     await answerMigration(p, 'new');
     await answerPins(p, migrate.newPin);
   }
-  const res = (await p) as unknown as { response: { result: { metaAddress: string } } };
-  return String(res.response.result.metaAddress).replace('st:eth:', '');
+  return metaOf(await finishSetup(p));
 }
 
 /** Deterministic test keys from a 32-byte seed (used as an independent "stranger"): the seed acts as a wallet key. Legacy KDF (fast). */

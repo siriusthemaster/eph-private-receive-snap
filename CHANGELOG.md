@@ -3,6 +3,19 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0]
+
+Open permissions only, so the snap does not depend on MetaMask allowlisting for `endowment:rpc`. Based on 0.6.0-pq. Not yet tested in stable MetaMask.
+
+### Removed
+- `endowment:rpc` and the whole dapp API (`getMetaAddress`, `getPayLink`, `getPqMetaAddress`, `getCommitKeysTx`, `getRegisterKeysTx` incl. `schemeId: 3`, `lookupMetaAddress`, `scanPqPayments`, `withdrawPqPayment`). Websites can no longer call the snap.
+
+### Changed
+- After install the snap offers to set up the receive address right away (confirmation, the usual unlock, then the address in a dialog to copy). Skipping is fine: unlock stays on the home page. `endowment:lifecycle-hooks` gets `maxRequestTime: 180000` for this.
+- Registration moved to the home page: the registry address and copyable `registerKeys(1, address)` calldata for the chosen network, and `registerKeys(3, 1250 bytes)` calldata for Sepolia in the scheme 3 section. The snap never sends a transaction (snaps cannot call `eth_sendTransaction`); the user sends the data from their account.
+- Lookup, scheme 3 scan and withdraw were already on the home page and are unchanged.
+- Permissions: `endowment:ethereum-provider`, `endowment:page-home`, `endowment:lifecycle-hooks`, `snap_dialog`, `snap_manageState`.
+
 ## [0.6.0-pq] (unreleased, not published)
 
 ERC-8441 scheme 3 (ML-KEM-768 + secp256k1) end to end over dapp RPC on Sepolia: register the full 1250-byte address in the canonical ERC-6538 registry, scan, and withdraw, plus a demo that ran all four steps on Sepolia (`demo/README.md`). Based on 0.5.0 (hardening). Manifest permissions are unchanged.

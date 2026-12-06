@@ -5,12 +5,11 @@
 import { describe, expect, it } from '@jest/globals';
 import { installSnap } from '@metamask/snaps-jest';
 import { bytesToHex } from '@noble/hashes/utils';
-import { COMMITMENTS_SEPOLIA, SEL_COMMIT_KEYS } from '@ephmoney/stealth-receive/pq';
 
 import { pqKeysFromMaster, pqMasterFromSignatureAndPin } from './pq';
 import { keysFromSignatureAndPin, keysMessage, storedKeyMaterial } from './sigkeys';
 import { keysV3FromSignatureAndPin } from './sigkeys';
-import { TEST_PIN, TEST_PRIV, addressOf, answerMigration, answerPins, mockWallet, pqLogFor, shareAndUnlock, signPersonal, trackChain } from './testkit';
+import { TEST_PIN, TEST_PRIV, addressOf, mockWallet, pqLogFor, setupAndUnlock, signPersonal, trackChain } from './testkit';
 import { decodeSignedTx1559 } from './tx';
 
 const gi = async (p: any): Promise<any> => p.getInterface();
@@ -66,69 +65,42 @@ function mockSepolia(snap: any, logs: any[], balances: Record<string, bigint>, e
   return { chain, calls, sent };
 }
 
-async function pqShare(snap: any, method = 'getPqMetaAddress', unlock = true) {
-  const p = snap.request({ method, origin: 'https://bench.ephemeral.money' });
-  const c = await gi(p);
-  expect(c.type).toBe('confirmation');
-  await c.ok();
-  if (unlock) await answerPins(p);
-  const res: any = await p;
-  return res.response;
-}
-
-describe('scheme 3 over RPC', () => {
-  it('getPqMetaAddress: confirm + the usual unlock, 1250 bytes matching an independent derivation, PIN-free signatures, no secret', async () => {
+describe('scheme 3 after setup (0.6.0: home page, no dapp API)', () => {
+  it('the one setup unlock gives scheme 3 too: 1250 bytes matching an independent derivation, PIN-free signatures, no secret', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    const r = await pqShare(snap);
-    expect(r.result.schemeId).toBe(3);
-    expect(r.result.bytes).toBe(1250);
-    expect(r.result.metaAddress).toBe(PQ.metaAddress);
-    expect(r.result.metaUri).toBe(PQ.metaUri);
-    expect(r.result.commitment).toBe(PQ.commitment);
+    const meta1 = await setupAndUnlock(snap);
+    expect(meta1).toBe(S1.meta);
+    const body = text((await snap.onHomePage()).getInterface().content);
+    expect(PQ.metaAddress.length).toBe(2 + 2 * 1250);
+    expect(body).toContain('scheme 3 receive address (1250 bytes)');
+    expect(body).toContain(PQ.metaUri.toLowerCase());
+    expect(body).toContain(PQ.commitment.toLowerCase());
     expect(w.signed).toEqual([keysMessage(), keysMessage()]); // one unlock, same PIN-free message twice
     for (const m of w.signed) expect(m).not.toContain(TEST_PIN);
-    const body = text(r);
-    for (const s of secretsOf()) expect(body).not.toContain(s);
+    for (const x of secretsOf()) expect(body).not.toContain(x);
   });
 
-  it('scheme 1 and scheme 3 come from the same unlock: no second PIN or signature, scheme 1 address unchanged', async () => {
+  it('cancelling setup unlocks nothing and shows no scheme 3 section', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    const meta1 = await shareAndUnlock(snap);
-    expect(meta1).toBe(S1.meta);
-    const r = await pqShare(snap, 'getPqMetaAddress', false);
-    expect(r.result.metaAddress).toBe(PQ.metaAddress);
-    expect(w.signed).toHaveLength(2);
-  });
-
-  it('rejecting the dialog returns 4001 and unlocks nothing', async () => {
-    const snap = await installSnap();
-    const w = mockWallet(snap);
-    const p = snap.request({ method: 'getPqMetaAddress', origin: 'https://evil.example' });
-    const c = await gi(p);
-    expect(text(c.content)).toContain('https://evil.example');
-    await c.cancel();
-    const res: any = await p;
-    expect(res.response.error.code).toBe(4001);
+    const p = snap.onInstall();
+    await (await gi(p)).cancel();
+    await p;
     expect(w.signed).toHaveLength(0);
+    expect(text((await snap.onHomePage()).getInterface().content)).not.toContain('scheme 3 receive address');
   });
 
-  it('getCommitKeysTx: commitKeys(3, meta) for the Sepolia registry, for the dapp to send; the snap sends nothing', async () => {
+  it('home shows registerKeys(3, scheme 3 address) data to copy; the snap sends nothing and switches no network', async () => {
     const snap = await installSnap();
     mockWallet(snap);
+    await setupAndUnlock(snap);
     const chain = trackChain(snap);
-    const r = await pqShare(snap, 'getCommitKeysTx');
-    expect(r.result.chainId).toBe('0xaa36a7');
-    expect(r.result.registry).toBe(COMMITMENTS_SEPOLIA);
-    expect(r.result.commitment).toBe(PQ.commitment);
-    expect(r.result.tx.to).toBe(COMMITMENTS_SEPOLIA);
-    expect(r.result.tx.value).toBe('0x0');
-    expect(r.result.tx.data.startsWith(SEL_COMMIT_KEYS)).toBe(true);
-    expect(r.result.tx.data).toContain(PQ.metaAddress.slice(2));
+    const body = text((await snap.onHomePage()).getInterface().content);
+    expect(body).toContain('register it on sepolia');
+    expect(body).toContain(PQ.metaAddress.slice(2).toLowerCase());
     expect(chain.switches).toHaveLength(0);
-    const body = text(r);
-    for (const s of secretsOf()) expect(body).not.toContain(s);
+    for (const x of secretsOf()) expect(body).not.toContain(x);
   });
 });
 
@@ -136,7 +108,7 @@ describe('scheme 3 on the home page', () => {
   async function unlocked(logs: any[] = [], balances: Record<string, bigint> = {}, estimate?: bigint | 'fail') {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    await shareAndUnlock(snap);
+    await setupAndUnlock(snap);
     const m = mockSepolia(snap, logs, balances, estimate);
     const home = await snap.onHomePage();
     return { snap, w, home, ...m };
@@ -237,13 +209,7 @@ describe('upgrade from an older session', () => {
     const w = mockWallet(snap);
     const home = await snap.onHomePage();
     expect(text(home.getInterface().content)).toContain('version 0.5 needs one new unlock');
-    const p = snap.request({ method: 'getPqMetaAddress', origin: 'https://bench.ephemeral.money' });
-    await (await gi(p)).ok();
-    await answerPins(p);
-    await answerMigration(p, 'keep');
-    const r: any = (await p).response;
-    expect(r.result.metaAddress).toBe(PQ.metaAddress);
-    expect(r.result.metaAddress).not.toBe(OLD_PQ.metaAddress);
+    expect(await setupAndUnlock(snap, TEST_PIN, 'keep')).toBe(S1.meta);
     const body = text((await snap.onHomePage()).getInterface().content);
     expect(w.signed).toEqual([keysMessage(), keysMessage()]);
     expect(body).toContain(PQ.metaUri.toLowerCase());

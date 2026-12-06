@@ -13,10 +13,10 @@ npm: [`eph-private-receive-snap`](https://www.npmjs.com/package/eph-private-rece
 - Withdraws from a one-time address to an address you choose: all ETH, or the full ERC-20 balance (for example USDC). You review the network fee and safety checks first, then confirm.
 
 ## ERC-6538 registry
-- **Register:** publish your scheme 1 receive address once in the canonical ERC-6538 registry (`0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538`, same address on Ethereum, Base, Arbitrum One, Robinhood Chain and Sepolia). A site asks the snap with `getRegisterKeysTx`, you confirm in the snap, then approve the `registerKeys(1, address)` transaction in MetaMask. The snap never sends it on its own.
+- **Register:** publish your scheme 1 receive address once in the canonical ERC-6538 registry (`0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538`, same address on Ethereum, Base, Arbitrum One, Robinhood Chain and Sepolia). The home page shows the registry address and the `registerKeys(1, address)` calldata to copy for the network you pick; send it from your account (for example Etherscan, Write contract, or MetaMask's advanced data field). The snap never sends it.
 - Registering is public: anyone can see that the sending account uses stealth receiving. Payments to you stay unlinked from it. Register from the account people already know you by (for example your ENS account), not from one you want to keep separate.
 - **Check my registration** (home page): is your current address registered for your unlock account on a network, and on Sepolia is your scheme 3 commitment set.
-- **Look up** (home page or `lookupMetaAddress`): any 0x address or ENS name, on any of the five networks. Shows the scheme 1 address with a pay link, a full scheme 3 address if one is registered, and on Sepolia the ERC-8441 scheme 3 commitment. Commitment bytes are shown only after keccak256 and the SDK checks pass.
+- **Look up** (home page): any 0x address or ENS name, on any of the five networks. Shows the scheme 1 address with a pay link, a full scheme 3 address if one is registered, and on Sepolia the ERC-8441 scheme 3 commitment. Commitment bytes are shown only after keccak256 and the SDK checks pass.
 - Scheme 3 uses the ERC-8441 commitment (`commitKeys`, about 160k gas) instead of writing all 1250 bytes into the registry (about 4.56M gas). Preview on Sepolia only.
 
 ## ERC-8441 scheme 3 (testnet preview)
@@ -38,13 +38,9 @@ Scans, balance reads, fee reads and withdrawals go through MetaMask's RPC (Infur
 - Works with MetaMask accounts from your Secret Recovery Phrase, imported accounts and hardware wallets that sign deterministically. Smart contract accounts (ERC-1271) are not supported and are refused with a clear message.
 - This snap does **not** use `snap_getEntropy`, `snap_getBip32Entropy`, `snap_getBip44Entropy` or `snap_manageAccounts`.
 
-## If Unlock in the popup shows nothing
+## Setup after install, and if Unlock in the popup shows nothing
+Since 0.6.0 the snap asks right after install whether to set up your private receive address now (pick account, PIN, two signatures) and then shows the address to copy. You can also skip it and unlock later from the home page.
 MetaMask can close the snap's home popup when it opens a dialog or signature request. Open the MetaMask icon again: a pending request waits there. The home page also shows the last unlock error or the step where it stopped.
-Reliable alternative: unlock from a normal web page (for example https://example.com), console:
-```js
-await window.ethereum.request({ method: 'wallet_invokeSnap', params: { snapId: 'local:http://localhost:8080', request: { method: 'getMetaAddress' } } }).then((r) => console.log('OK', r), (e) => console.log('ERROR', e.code, e.message))
-```
-Use `npm:eph-private-receive-snap` as `snapId` for the published snap. The same dialogs, PIN rules and PIN-free signature message apply.
 
 ## Safety checks before a withdrawal
 - Sending back to the payer is blocked.
@@ -53,12 +49,13 @@ Use `npm:eph-private-receive-snap` as `snapId` for the published snap. The same 
 - A token withdrawal needs a little ETH on the same one-time address for the network fee. The snap explains this instead of suggesting a top up from a linked wallet.
 
 ## Permissions
+Since 0.6.0 the snap asks only for permissions MetaMask lists as open (usable without allowlisting, per the MetaMask Snaps docs). It has no `endowment:rpc`: websites cannot call it.
+
 | Permission | Why |
 |---|---|
-| `endowment:rpc` (dapps only) | Dapps can ask for your public receive address, a pay link, the scheme 3 address, or a `registerKeys` or `commitKeys` transaction to send themselves, each behind a confirmation. They can also look up public registry entries. |
 | `endowment:ethereum-provider` | Read chain data (including registry entries and ENS names), ask you to pick an account and sign the key message, broadcast withdrawals you confirmed. Switches only this snap's network (Ethereum, Robinhood Chain, Arbitrum One, Base, and Sepolia for scheme 3) with `wallet_switchEthereumChain`; Robinhood Chain must already be added in MetaMask. |
 | `endowment:page-home` | The snap's home page (receive address, pay links, payments, withdrawals, registry check and lookup, Lock). |
-| `endowment:lifecycle-hooks` | A short welcome note after install. |
+| `endowment:lifecycle-hooks` | The optional setup right after install (confirmation, unlock, your address to copy). |
 | `snap_dialog` | Confirmations and the PIN prompt. |
 | `snap_manageState` | Encrypted local state: derived key material while unlocked, found payments, past destinations. Never the PIN. |
 
@@ -66,7 +63,7 @@ Use `npm:eph-private-receive-snap` as `snapId` for the published snap. The same 
 ```js
 await ethereum.request({
   method: 'wallet_requestSnaps',
-  params: { 'npm:eph-private-receive-snap': { version: '^0.5.0' } },
+  params: { 'npm:eph-private-receive-snap': { version: '^0.6.0' } },
 });
 ```
 Until the snap is listed in the MetaMask Snaps Directory it runs in MetaMask Flask only. From source:
@@ -79,65 +76,7 @@ npm run serve   # http://localhost:8080, then install `local:http://localhost:80
 ```
 
 ## Usage for dapps
-```js
-const { metaAddress } = await ethereum.request({
-  method: 'wallet_invokeSnap',
-  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'getMetaAddress' } },
-});
-const { link } = await ethereum.request({
-  method: 'wallet_invokeSnap',
-  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'getPayLink', params: { amount: '0.05', note: 'Invoice 12' } } },
-});
-```
-Scheme 3 (ERC-8441, Sepolia preview):
-```js
-const { metaAddress, commitment } = await ethereum.request({
-  method: 'wallet_invokeSnap',
-  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'getPqMetaAddress' } },
-});
-// commitKeys(3, meta) for the registry sketch on Sepolia. The dapp sends it from the user's account.
-const { chainId, tx } = await ethereum.request({
-  method: 'wallet_invokeSnap',
-  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'getCommitKeysTx' } },
-});
-await ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId }] });
-const [from] = await ethereum.request({ method: 'eth_requestAccounts' });
-await ethereum.request({ method: 'eth_sendTransaction', params: [{ from, ...tx }] });
-```
-ERC-6538 registry:
-```js
-// registerKeys(1, meta) for the canonical registry. The dapp sends it from the user's account.
-const reg = await ethereum.request({
-  method: 'wallet_invokeSnap',
-  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'getRegisterKeysTx', params: { chain: 'eth' } } },
-});
-await ethereum.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: reg.chainId }] });
-await ethereum.request({ method: 'eth_sendTransaction', params: [{ from, ...reg.tx }] });
-// Public lookup, no confirmation: scheme1, scheme3 and (Sepolia) the scheme 3 commitment
-const found = await ethereum.request({
-  method: 'wallet_invokeSnap',
-  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'lookupMetaAddress', params: { query: 'name.eth', chain: 'eth' } } },
-});
-```
-ERC-8441 scheme 3 end to end on Sepolia (0.6.0-pq), see `demo/README.md` for a full run with transaction links:
-```js
-// 1. registerKeys(3, 1250 bytes) for the canonical registry on Sepolia. The dapp sends it from the user's account.
-const reg3 = await ethereum.request({
-  method: 'wallet_invokeSnap',
-  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'getRegisterKeysTx', params: { schemeId: 3 } } },
-});
-// 3. scan Sepolia for scheme 3 payments (the site learns which one-time addresses are the user's)
-const { payments } = await ethereum.request({
-  method: 'wallet_invokeSnap',
-  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'scanPqPayments' } },
-});
-// 4. withdraw one: safety checks, a confirmation with every detail, signed inside the snap. Returns the tx hash.
-const w = await ethereum.request({
-  method: 'wallet_invokeSnap',
-  params: { snapId: 'npm:eph-private-receive-snap', request: { method: 'withdrawPqPayment', params: { stealthAddress: payments[0].stealthAddress, to: '0x...' } } },
-});
-```
-Each call except `lookupMetaAddress` shows a confirmation. If the snap is locked, the user unlocks first (PIN + signature). Dapps never get keys or signatures. Found payments and withdrawals reach a dapp only through `scanPqPayments` and `withdrawPqPayment` (scheme 3, Sepolia), each after its own confirmation.
+Removed in 0.6.0. The snap no longer exposes a dapp API (`getMetaAddress`, `getPayLink`, `getPqMetaAddress`, `getCommitKeysTx`, `getRegisterKeysTx`, `lookupMetaAddress`, `scanPqPayments`, `withdrawPqPayment` are gone with `endowment:rpc`). Everything is on the home page; a site that needs the receive address asks the user to paste it. Use 0.5.0 (Flask) if you depend on the old API.
 
 ## Develop and test
 ```

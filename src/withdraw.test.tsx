@@ -3,7 +3,7 @@ import { installSnap } from '@metamask/snaps-jest';
 
 import { ANNOUNCEMENT_TOPIC, encodeAnnouncementData, generateStealthAddress } from './stealth';
 import { decodeSignedTx1559 } from './tx';
-import { mockWallet, shareAndUnlock, trackChain } from './testkit';
+import { mockWallet, setupAndUnlock, trackChain } from './testkit';
 import { encodeTransfer, pickGasPrice, planEth, planToken, safetyChecks } from './withdraw';
 
 const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
@@ -41,7 +41,7 @@ describe('withdraw planning (pure)', () => {
 async function setup(opts: { token?: boolean; ethWei: bigint; tokenUnits?: bigint; chainId?: string }) {
   const snap = await installSnap();
   mockWallet(snap);
-  const meta = await shareAndUnlock(snap);
+  const meta = await setupAndUnlock(snap);
   const s = generateStealthAddress(meta);
   const tag = s.viewTag.toString(16).padStart(2, '0');
   const md = opts.token ? `0x${tag}a9059cbb${USDC.slice(2)}${(opts.tokenUnits ?? 0n).toString(16).padStart(64, '0')}` : `0x${tag}eeeeeeee${'ee'.repeat(20)}${'0'.repeat(64)}`;

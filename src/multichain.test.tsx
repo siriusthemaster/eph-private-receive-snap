@@ -11,7 +11,7 @@ import { bytesToHex } from '@noble/hashes/utils';
 import { CHAINS, chainById, chainByKey, isRangeError, isRateLimit, startBlock } from './chains';
 import { keysFromSignatureAndPin, keysMessage, keysV3FromSignatureAndPin, storedKeyMaterial } from './sigkeys';
 import { ANNOUNCEMENT_TOPIC, encodeAnnouncementData, generateStealthAddress, payLink } from './stealth';
-import { TEST_PIN, TEST_PRIV, addressOf, answerPins, mockWallet, shareAndUnlock, signPersonal, trackChain } from './testkit';
+import { TEST_PIN, TEST_PRIV, addressOf, mockWallet, setupAndUnlock, signPersonal, trackChain } from './testkit';
 import { decodeSignedTx1559 } from './tx';
 import { ETH_TRANSFER_GAS, encodeTransfer, feeCaps, gasFromEstimate, l1Reserve, pickGasPrice } from './withdraw';
 
@@ -103,7 +103,7 @@ const ETH_HEAD = 21_008_000;
 async function fourChains(extra: Partial<Record<string, Partial<ChainSim>>> = {}, opts: { known?: string[] } = {}) {
   const snap = await installSnap();
   const w = mockWallet(snap);
-  const meta = await shareAndUnlock(snap);
+  const meta = await setupAndUnlock(snap);
   const eth = announce(meta, ETH_HEAD - 100);
   const rh = announce(meta, 16_159_684 + 50_000_000);
   const arb = announce(meta, ARB_HEAD - 1_000_000);
@@ -248,7 +248,7 @@ describe('per-chain scan', () => {
     };
     const snap = await installSnap({ options: { state } as any });
     mockWallet(snap);
-    await shareAndUnlock(snap, TEST_PIN, 'keep');
+    await setupAndUnlock(snap, TEST_PIN, 'keep');
     const { calls } = mockChains(snap, {
       '0x1': { head: ETH_HEAD, baseFee: 10n ** 10n, logs: [], balances: { [old.s.stealthAddress.toLowerCase()]: 10n ** 15n } },
       '0x1237': { head: RH_HEAD, baseFee: 1n, logs: [], balances: {} },
@@ -269,7 +269,7 @@ describe('per-chain scan', () => {
     const eph = new Uint8Array(32).fill(7);
     const snap = await installSnap();
     mockWallet(snap);
-    const meta = await shareAndUnlock(snap);
+    const meta = await setupAndUnlock(snap);
     const a1 = announce(meta, ETH_HEAD - 5, { eph });
     const a2 = announce(meta, ARB_HEAD - 5, { eph });
     const addr = a1.s.stealthAddress.toLowerCase();
@@ -352,7 +352,7 @@ describe('chain-aware withdraw', () => {
   it('Base USDC: no ETH for L2 + L1 fee -> H5 text, nothing sent; with ETH -> full ERC-20 transfer on 8453', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    const meta = await shareAndUnlock(snap);
+    const meta = await setupAndUnlock(snap);
     const a = announce(meta, BASE_HEAD - 10, { token: BASE_USDC, units: 25_000_000n });
     const sims: Record<string, ChainSim> = {
       '0x1': { head: ETH_HEAD, baseFee: 1n, logs: [], balances: {} },
@@ -411,24 +411,22 @@ describe('security properties hold across chains', () => {
     for (const m of ['wallet_addEthereumChain', 'eth_sendTransaction', 'eth_signTransaction', 'eth_sign']) expect(methods.has(m)).toBe(false);
   });
 
-  it('getPayLink: dapp can ask for a chain link (c=rh), unknown chain falls back to Ethereum; never gets keys', async () => {
+  it('home pay link with the default network is an Ethereum link (no c=) and holds no key', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    const p = snap.request({ method: 'getPayLink', origin: 'https://eph.money', params: { amount: '0.05', chain: 'rh' } });
-    await ((await p.getInterface()) as any).ok();
-    await answerPins(p);
-    const res: any = await p;
-    expect(res.response.result.link).toMatch(/^https:\/\/eph\.money\/r#m=st%3Aeth%3A0x[0-9a-f]{132}&a=0\.05&c=rh$/u);
-    const q = snap.request({ method: 'getPayLink', origin: 'https://eph.money', params: { chain: 'solana' } });
-    await ((await q.getInterface()) as any).ok();
-    const res2: any = await q;
-    expect(res2.response.result.link).not.toContain('c=');
+    await setupAndUnlock(snap);
+    const home = await snap.onHomePage();
+    await home.getInterface().typeInField('amount', '0.05');
+    await home.getInterface().clickElement('make-link');
+    const t = JSON.stringify(home.getInterface().content);
+    expect(t).toMatch(/https:\/\/eph\.money\/r#m=st%3Aeth%3A0x[0-9a-f]{132}&a=0\.05/u);
+    expect(t).not.toContain('&c=');
   });
 
   it('home pay link form carries the chosen network', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    await shareAndUnlock(snap);
+    await setupAndUnlock(snap);
     const home = await snap.onHomePage();
     const ui = home.getInterface();
     await ui.selectInDropdown('chain', 'base');
@@ -437,9 +435,9 @@ describe('security properties hold across chains', () => {
     expect(text(home.getInterface().content)).toContain('a=0.02&c=base');
   });
 
-  it('manifest permissions are unchanged from 0.2.2 (no network-access, no new endowments)', () => {
+  it('manifest permissions: 0.6.0 drops endowment:rpc and adds nothing (no network-access, no new endowments)', () => {
     const m = JSON.parse(readFileSync(resolve(__dirname, '..', 'snap.manifest.json'), 'utf8'));
-    expect(Object.keys(m.initialPermissions).sort()).toEqual(['endowment:ethereum-provider', 'endowment:lifecycle-hooks', 'endowment:page-home', 'endowment:rpc', 'snap_dialog', 'snap_manageState']);
-    expect(m.initialPermissions['endowment:rpc']).toEqual({ dapps: true, snaps: false, maxRequestTime: 180000 });
+    expect(Object.keys(m.initialPermissions).sort()).toEqual(['endowment:ethereum-provider', 'endowment:lifecycle-hooks', 'endowment:page-home', 'snap_dialog', 'snap_manageState']);
+    expect(m.initialPermissions['endowment:lifecycle-hooks']).toEqual({ maxRequestTime: 180000 });
   });
 });
