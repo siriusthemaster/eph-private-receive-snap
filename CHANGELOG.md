@@ -15,6 +15,7 @@ Open permissions only, so the snap does not depend on MetaMask allowlisting for 
 - Registration moved to the home page: the registry address and copyable `registerKeys(1, address)` calldata for the chosen network, and `registerKeys(3, 1250 bytes)` calldata for Sepolia in the scheme 3 section. The snap never sends a transaction (snaps cannot call `eth_sendTransaction`); the user sends the data from their account.
 - Lookup, scheme 3 scan and withdraw were already on the home page and are unchanged.
 - Permissions: `endowment:ethereum-provider`, `endowment:page-home`, `endowment:lifecycle-hooks`, `snap_dialog`, `snap_manageState`.
+- `prepublishOnly` now builds the bundle before tests, so a clean checkout can publish (snaps-jest needs `dist/bundle.js`).
 
 ## [0.6.0-pq] (unreleased, not published)
 
