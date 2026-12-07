@@ -3,6 +3,19 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.0]
+
+Scheme 3 by default and an EIP-7702 address poisoning warning. Permissions are unchanged.
+
+### Changed
+- ERC-8441 scheme 3 (hybrid ML-KEM-768 and secp256k1) is the default receive address. The home page shows it first, and the scheme 3 scan now covers every supported network (Ethereum, Robinhood Chain, Arbitrum One, Base) plus Sepolia, on the same canonical Announcer.
+- Wherever scheme 1 is used (the scheme 1 address, pay links, the install dialog, lookup results with scheme 1 only) the snap shows the note "classical-only discovery privacy". Lookup marks a registered scheme 3 address as the default to pay.
+- Spending stays on secp256k1 under both schemes. The snap says so next to the scheme 3 address and does not claim post-quantum spending.
+
+### Added
+- EIP-7702 address poisoning warning in the withdrawal review: the snap reads `eth_getCode(destination)` and, when the code is `0xef0100` plus a delegate on the known poisoning list, shows check P1 before you confirm. Initial list: `0x7bafbC8C81159fDdF5e1b825D7BA88de0007E40a` and `0x0BcbfF74764Ca86325F0A3aCfC3deD47F2e7f9BE` (source: the Ethereum Magicians report on unlabeled EIP-7702 address poisoning infrastructure). The helper in `src/poisoning.ts` is the same as in erc8441-ts 0.2.0.
+- `DEFAULT_SCHEME_ID`, `CLASSICAL_ONLY_NOTE` and `discoveryPrivacy(schemeId)` in `src/pq.ts`.
+
 ## [0.6.0]
 
 Open permissions only, so the snap does not depend on MetaMask allowlisting for `endowment:rpc`. Based on 0.6.0-pq. Not yet tested in stable MetaMask.

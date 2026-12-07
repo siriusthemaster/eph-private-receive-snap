@@ -1,5 +1,5 @@
 {
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Get paid without exposing your main wallet. ERC-5564 private receive address, pay links, payment scanning and withdrawals.",
   "proposedName": "Receive Privately by ephemeral",
   "repository": {
@@ -7,7 +7,7 @@
     "url": "git+https://github.com/siriusthemaster/eph-private-receive-snap.git"
   },
   "source": {
-    "shasum": "Ibi3evUR0HI63+Snb3ZmV6cWXr95Uj7jZTIBu02ffW4=",
+    "shasum": "VapiMbQZFnxLXTnZ1rshXi5MqiwcgNNBx1Zpg3z71u8=",
     "location": {
       "npm": {
         "filePath": "dist/bundle.js",

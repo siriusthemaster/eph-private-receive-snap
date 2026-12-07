@@ -38,7 +38,7 @@ describe('withdraw planning (pure)', () => {
   });
 });
 
-async function setup(opts: { token?: boolean; ethWei: bigint; tokenUnits?: bigint; chainId?: string }) {
+async function setup(opts: { token?: boolean; ethWei: bigint; tokenUnits?: bigint; chainId?: string; code?: (addr: string) => string }) {
   const snap = await installSnap();
   mockWallet(snap);
   const meta = await setupAndUnlock(snap);
@@ -67,7 +67,7 @@ async function setup(opts: { token?: boolean; ethWei: bigint; tokenUnits?: bigin
       case 'eth_getBlockByNumber': return req.params[0] === 'latest' ? { baseFeePerGas: '0x2540be400', timestamp: '0x6740000' } : { timestamp: '0x6700000' }; // base fee 10 gwei, received long ago
       case 'eth_maxPriorityFeePerGas': return '0x3b9aca00'; // 1 gwei
       case 'eth_getTransactionByHash': return { from: PAYER };
-      case 'eth_getCode': return '0x';
+      case 'eth_getCode': return opts.code ? opts.code(String(req.params[0])) : '0x';
       case 'eth_estimateGas': return '0xfde8'; // 65000
       case 'eth_getTransactionCount': return '0x0';
       case 'eth_sendRawTransaction': sent.push(req.params[0]); return `0x${'ef'.repeat(32)}`;
@@ -80,6 +80,35 @@ async function setup(opts: { token?: boolean; ethWei: bigint; tokenUnits?: bigin
 }
 
 describe('withdraw in the snap (simulation)', () => {
+  it('home: scheme 3 address first as the default, scheme 1 with the classical-only note, no PQ spending claim', async () => {
+    const { home } = await setup({ ethWei: 10n ** 15n });
+    const t = text(home.getInterface().content);
+    expect(t).toContain('default receive address (erc-8441 scheme 3)');
+    expect(t).toContain('scheme 1: classical-only discovery privacy.');
+    expect(t.indexOf('default receive address')).toBeLessThan(t.indexOf('scheme 1 receive address'));
+    expect(t).toContain('not post-quantum spending');
+    expect(t).toContain('scan all networks (scheme 3)');
+  });
+  it('EIP-7702 poisoning: a destination delegated to a known poisoning delegate gets the P1 warning; a plain one does not', async () => {
+    const POISONED = '0x4444444444444444444444444444444444444444';
+    const { home } = await setup({ ethWei: 10n ** 16n, code: (a) => (a.toLowerCase() === POISONED.toLowerCase() ? '0xef01007bafbc8c81159fddf5e1b825d7ba88de0007e40a' : '0x') });
+    await home.getInterface().clickElement('wd-0');
+    let ui = home.getInterface();
+    await ui.typeInField('to', POISONED);
+    await ui.selectInDropdown('asset', 'eth');
+    await ui.clickElement('wd-review');
+    let t = text(home.getInterface().content);
+    expect(t).toContain('check (p1)');
+    expect(t).toContain('address poisoning');
+    await home.getInterface().clickElement('wd-edit');
+    ui = home.getInterface();
+    await ui.typeInField('to', DEST);
+    await ui.clickElement('wd-review');
+    t = text(home.getInterface().content);
+    expect(t).toContain('review withdrawal');
+    expect(t).not.toContain('check (p1)');
+  });
+
   it('ETH: review, confirm, signs inside the snap from the one-time address, full sweep', async () => {
     const { home, s, sent } = await setup({ ethWei: 10n ** 15n });
     expect(text(home.getInterface().content)).toContain('withdraw');

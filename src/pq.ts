@@ -27,6 +27,16 @@ import { ANNOUNCER, REGISTRY, decodeAnnouncementLog } from './stealth';
 import { SEPOLIA } from './chains';
 
 export const PQ_SCHEME_ID = 3;
+/** Scheme the snap uses by default: ERC-8441 scheme 3. */
+export const DEFAULT_SCHEME_ID = PQ_SCHEME_ID;
+/** Shown wherever scheme 1 is used. Spending is secp256k1 under every scheme, so nothing here claims PQ spending. */
+export const CLASSICAL_ONLY_NOTE = 'classical-only discovery privacy';
+/** What protects discovery under a scheme. `spendingPostQuantum` is always false. */
+export function discoveryPrivacy(schemeId: number): { schemeId: number; discovery: 'hybrid' | 'classical-only'; spendingPostQuantum: false; note: string | null } {
+  if (schemeId === PQ_SCHEME_ID) return { schemeId, discovery: 'hybrid', spendingPostQuantum: false, note: null };
+  if (schemeId === 1) return { schemeId, discovery: 'classical-only', spendingPostQuantum: false, note: CLASSICAL_ONLY_NOTE };
+  throw new Error(`unknown schemeId ${schemeId}`);
+}
 export const PQ_SCHEME_TOPIC = `0x${PQ_SCHEME_ID.toString(16).padStart(64, '0')}`;
 /** Domain separator of the scheme 3 KDF. Differs from KEYS_DOMAIN, so scheme 1 and scheme 3 keys never share bytes. */
 export const PQ_KEYS_DOMAIN = 'eph-private-receive-snap/pq-keys/erc8441-scheme3/v1';

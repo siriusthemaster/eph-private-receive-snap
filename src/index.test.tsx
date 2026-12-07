@@ -373,7 +373,7 @@ describe('Unlock errors stay visible (v0.2.2 regression: popup closes, nothing s
   });
 });
 
-describe('0.6.0: open permissions only, no dapp API', () => {
+describe('0.7.0: open permissions only, no dapp API', () => {
   it('the manifest asks only for permissions MetaMask installs without an allowlist', () => {
     // https://docs.metamask.com/snaps/how-to/get-allowlisted/ (open permissions, checked 6 Dec 2026)
     const OPEN = ['endowment:cronjob', 'endowment:ethereum-provider', 'endowment:lifecycle-hooks', 'endowment:page-home', 'endowment:signature-insight', 'endowment:transaction-insight', 'snap_dialog', 'snap_getPreferences', 'snap_manageState', 'snap_notify'];
@@ -381,7 +381,7 @@ describe('0.6.0: open permissions only, no dapp API', () => {
     const perms = Object.keys(manifest.initialPermissions);
     expect(perms.filter((x) => !OPEN.includes(x))).toEqual([]);
     expect(perms).not.toContain('endowment:rpc');
-    expect(manifest.version).toBe('0.6.0');
+    expect(manifest.version).toBe('0.7.0');
   });
 
   it.each(['getMetaAddress', 'getPayLink', 'getRegisterKeysTx', 'lookupMetaAddress', 'scanPqPayments', 'withdrawPqPayment', 'exportKeys'])('a site cannot call %s', async (method) => {

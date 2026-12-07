@@ -64,7 +64,7 @@ export const CHAINS: readonly ChainCfg[] = Object.freeze([
 export const DEFAULT_CHAIN = CHAINS[0] as ChainCfg;
 
 /**
- * Sepolia, only for ERC-8441 scheme 3 (testnet preview). Not in CHAINS, so the scheme 1 scan, the pay link picker and
+ * Sepolia, for ERC-8441 scheme 3 tests. Not in CHAINS, so the scheme 1 scan, the pay link picker and
  * chainByKey are unchanged. Same Announcer 0x55649E01... MetaMask ships Sepolia as a built-in test network.
  */
 export const SEPOLIA: ChainCfg = Object.freeze({
@@ -72,8 +72,11 @@ export const SEPOLIA: ChainCfg = Object.freeze({
   logRange: 50_000, lookback: 30 * 7_200, fromBlock: null, pauseMs: 0, fee: 'l1', stateGas: true,
   knownTokens: {},
 }) as ChainCfg;
-/** Networks scanned for schemeId 3 announcements. */
-export const PQ_CHAINS: readonly ChainCfg[] = Object.freeze([SEPOLIA]);
+/**
+ * Networks scanned for schemeId 3 announcements. Since 0.7.0 scheme 3 is the default receive address, so it is scanned on
+ * every network the snap supports (same canonical Announcer), plus Sepolia for tests.
+ */
+export const PQ_CHAINS: readonly ChainCfg[] = Object.freeze([...CHAINS, SEPOLIA]);
 export const MIN_LOG_RANGE = 500;
 
 export function chainById(id: number | bigint | null | undefined): ChainCfg | undefined {

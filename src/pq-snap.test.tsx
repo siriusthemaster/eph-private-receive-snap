@@ -134,10 +134,14 @@ describe('scheme 3 on the home page', () => {
     expect(body).toContain('sepolia (scheme 3): 0.0001 eth');
     expect(body).toContain(mine.p.stealthAddress.slice(2).toLowerCase());
     expect(body).not.toContain(theirs.p.stealthAddress.slice(2).toLowerCase());
-    expect(chain.switches).toEqual(['0xaa36a7']);
+    expect(chain.switches).toContain('0xaa36a7');
+    expect(new Set(chain.switches).size).toBeGreaterThan(1); // scheme 3 is scanned on every supported network plus Sepolia
     const gl = calls.filter((c) => c.method === 'eth_getLogs');
-    expect(gl.every((c) => c.chain === '0xaa36a7' && c.params[0].topics[1] === `0x${'0'.repeat(63)}3`)).toBe(true);
-    expect(parseInt(gl[0]!.params[0].fromBlock, 16)).toBe(SEP_HEAD - 30 * 7_200);
+    expect(gl.length).toBeGreaterThan(0);
+    expect(gl.every((c) => c.params[0].topics[1] === `0x${'0'.repeat(63)}3`)).toBe(true);
+    const sep = gl.filter((c) => c.chain === '0xaa36a7');
+    expect(sep.length).toBeGreaterThan(0);
+    expect(parseInt(sep[0]!.params[0].fromBlock, 16)).toBe(SEP_HEAD - 30 * 7_200);
     for (const s of secretsOf()) expect(body).not.toContain(s);
   });
 

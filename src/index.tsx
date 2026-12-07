@@ -64,7 +64,7 @@ import {
 } from './withdraw';
 import type { Check } from './withdraw';
 import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, PQ_CHAINS, SEPOLIA, chainById, chainByKey, chainOf, isRangeError, isRateLimit, startBlock, txUrl } from './chains';
-import { PQ_SCHEME_ID, pqKeysFromMaster, registerPqKeysRequest, pqLogFilter, pqMasterFromSignatureAndPin, pqStealthPrivateKey, scanPq } from './pq';
+import { CLASSICAL_ONLY_NOTE, PQ_SCHEME_ID, pqKeysFromMaster, registerPqKeysRequest, pqLogFilter, pqMasterFromSignatureAndPin, pqStealthPrivateKey, scanPq } from './pq';
 import type { RawLog, SnapPqKeys } from './pq';
 import type { ChainCfg } from './chains';
 import {
@@ -86,6 +86,7 @@ import {
 } from './registry';
 import type { LookupResult } from './registry';
 import { PQ_REGISTRY } from './pq';
+import { classifyRecipientCode, POISONING_WARNING } from './poisoning';
 import { resolveCommittedMetaAddress, metaAddressToUri } from '@ephmoney/stealth-receive/pq';
 
 export const INITIAL_LOOKBACK = 50_000; // Ethereum: blocks scanned on first run (about 7 days). Other chains: see chains.ts
@@ -979,6 +980,11 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
     pastDestinations: state.destinations ?? [],
     receivedSecondsAgo,
   });
+  // EIP-7702 address poisoning: a look-alike that delegates to a known poisoning contract (0xef0100 || delegate).
+  const toCode = await bestEffort(async () => String((await rpc('eth_getCode', [to, 'latest'])) ?? '0x'), null as string | null);
+  if (classifyRecipientCode(to, toCode).knownPoisoning) {
+    checks.unshift({ level: 'warn', code: 'P1', text: POISONING_WARNING });
+  }
   if (payerTx && payerTx.toLowerCase() === to.toLowerCase() && !checks.some((ch) => ch.code === 'H2')) {
     checks.unshift({ level: 'block', code: 'H2', text: 'This is the wallet that sent the payment. Sending back links the payment to you.' });
   }
@@ -1109,13 +1115,13 @@ function pqUi(state: State) {
   const k = pqKeysFromMaster(state.sigKeys.pqMaster);
   return (
     <Section>
-      <Heading>Post-quantum receive (ERC-8441 scheme 3)</Heading>
-      <Text>Testnet preview on Sepolia. Hybrid ML-KEM-768 plus secp256k1: a payment stays private even if secp256k1 is broken later. Same account and PIN, separate keys.</Text>
+      <Heading>Default receive address (ERC-8441 scheme 3)</Heading>
+      <Text>Scheme 3 is the default. Discovery is hybrid ML-KEM-768 plus secp256k1: linking a payment to you needs both to be broken. Spending stays on secp256k1, like every Ethereum account, so this is not post-quantum spending. Same account and PIN, separate keys.</Text>
       <Text>{`Scheme 3 receive address (${PQ_META_BYTES_TEXT})`}</Text>
       <Copyable value={k.metaUri} />
       <Text>Commitment, keccak256 of the address (what commitKeys stores)</Text>
       <Copyable value={k.commitment} />
-      <Button name="pq-scan">{`Scan ${SEPOLIA.name} (scheme 3)`}</Button>
+      <Button name="pq-scan">Scan all networks (scheme 3)</Button>
       <Text>{`Register it on ${SEPOLIA.name} (about 4.6 million gas, testnet): send this data to the registry ${REGISTRY} from the account senders will look up.`}</Text>
       <Copyable value={registerPqKeysRequest(k).tx.data} />
     </Section>
@@ -1146,7 +1152,7 @@ function lookupUi(r: LookupResult) {
       </Row>
       {r.scheme1.status === 'ok' ? (
         <Box>
-          <Text>Scheme 1 (secp256k1, ERC-5564): registered</Text>
+          <Text>{`Scheme 1 (secp256k1, ERC-5564): registered. ${r.scheme3.status === 'ok' ? 'Prefer scheme 3 below.' : `Scheme 1 only: ${CLASSICAL_ONLY_NOTE}.`}`}</Text>
           <Copyable value={r.scheme1.uri} />
           {r.chainId === SEPOLIA.id ? (
             <Text>Sepolia is a testnet: no pay link. The address above works on every network.</Text>
@@ -1162,7 +1168,7 @@ function lookupUi(r: LookupResult) {
       )}
       {r.scheme3.status === 'ok' ? (
         <Box>
-          <Text>Scheme 3 (ML-KEM-768 plus secp256k1, ERC-8441): full address registered</Text>
+          <Text>Scheme 3 (ML-KEM-768 plus secp256k1, ERC-8441): full address registered. Default: pay to this one.</Text>
           <Copyable value={r.scheme3.uri} />
         </Box>
       ) : (
@@ -1303,9 +1309,11 @@ function homeUi(meta: string, state: State, note?: string, regNote?: string) {
         </Row>
       ) : null}
       <Text>Share this once. Every payment lands on a fresh one-time address that only you can open.</Text>
+      {pqUi(state)}
       <Section>
-        <Text>Your private receive address (ERC-5564)</Text>
+        <Text>Scheme 1 receive address (ERC-5564), for pay links and wallets without scheme 3</Text>
         <Copyable value={metaUri(meta)} />
+        <Text>{`Scheme 1: ${CLASSICAL_ONLY_NOTE}.`}</Text>
       </Section>
       <Form name="link-form">
         <Field label="Network the payer uses">
@@ -1361,8 +1369,6 @@ function homeUi(meta: string, state: State, note?: string, regNote?: string) {
       </Banner>
       <Divider />
       {registryUi(meta, state, regNote?.startsWith('Settings') ? undefined : regNote)}
-      <Divider />
-      {pqUi(state)}
       {legacyUi(state) ? <Divider /> : null}
       {legacyUi(state)}
       <Divider />
@@ -1613,6 +1619,7 @@ export const onInstall: OnInstallHandler = async () => {
       <Box>
         <Heading>Your private receive address</Heading>
         <Text>Share this once. Every payment lands on a fresh one-time address that only you can open. Open the snap from the Snaps menu to scan, withdraw, make pay links or register it.</Text>
+        <Text>{`Your default scheme 3 address (ERC-8441 hybrid) is on the snap home page. The address below is scheme 1: ${CLASSICAL_ONLY_NOTE}.`}</Text>
         <Copyable value={metaUri(k.meta)} />
       </Box>
     );

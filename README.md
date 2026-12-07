@@ -1,6 +1,6 @@
 # Receive Privately by ephemeral
 
-Receive ETH and tokens privately in MetaMask with ERC-5564 stealth addresses (scheme 1, secp256k1 with view tags), plus an ERC-8441 scheme 3 receive address (hybrid ML-KEM-768 + secp256k1) as a Sepolia testnet preview.
+Receive ETH and tokens privately in MetaMask with ERC-5564 stealth addresses (scheme 1, secp256k1 with view tags), with an ERC-8441 scheme 3 receive address (hybrid ML-KEM-768 + secp256k1) as the default. Scheme 1 is shown with the note "classical-only discovery privacy".
 
 npm: [`eph-private-receive-snap`](https://www.npmjs.com/package/eph-private-receive-snap) · Snap ID: `npm:eph-private-receive-snap`
 
@@ -19,9 +19,13 @@ npm: [`eph-private-receive-snap`](https://www.npmjs.com/package/eph-private-rece
 - **Look up** (home page): any 0x address or ENS name, on any of the five networks. Shows the scheme 1 address with a pay link, a full scheme 3 address if one is registered, and on Sepolia the ERC-8441 scheme 3 commitment. Commitment bytes are shown only after keccak256 and the SDK checks pass.
 - Scheme 3 uses the ERC-8441 commitment (`commitKeys`, about 160k gas) instead of writing all 1250 bytes into the registry (about 4.56M gas). Preview on Sepolia only.
 
-## ERC-8441 scheme 3 (testnet preview)
+## EIP-7702 address poisoning warning (0.7.0)
+- Before the withdrawal review the snap reads `eth_getCode` of the destination. Code `0xef0100` plus a delegate on the known poisoning list (`0x7bafbC8C81159fDdF5e1b825D7BA88de0007E40a`, `0x0BcbfF74764Ca86325F0A3aCfC3deD47F2e7f9BE`, from the [Ethereum Magicians report](https://ethereum-magicians.org/t/unlabeled-eip-7702-address-poisoning-infrastructure-26-687-delegated-look-alike-accounts-two-delegates/30651)) shows check P1: the address may be a look-alike of one you used before.
+
+## ERC-8441 scheme 3 (default since 0.7.0)
+- Scheme 3 is the default receive address and is shown first. The scheme 1 address stays for pay links and wallets without scheme 3, with the note "classical-only discovery privacy".
 - The same unlock also derives scheme 3 keys: same signature and PIN, then the ERC-8441 reference derivation from [`@ephmoney/stealth-receive/pq`](https://www.npmjs.com/package/@ephmoney/stealth-receive). Scheme 1 and scheme 3 keys are independent.
-- The home page shows the 1250-byte scheme 3 address and `keccak256` of it (the value `commitKeys` stores in the ERC-8441 Section 4 registry). "Scan Sepolia (scheme 3)" reads schemeId 3 announcements on Sepolia; payments found there are listed as "Sepolia (scheme 3)" and withdraw like any other.
+- The home page shows the 1250-byte scheme 3 address and `keccak256` of it (the value `commitKeys` stores in the ERC-8441 Section 4 registry). "Scan all networks (scheme 3)" reads schemeId 3 announcements on Ethereum, Robinhood Chain, Arbitrum One, Base and Sepolia; payments found are listed with "(scheme 3)" and withdraw like any other.
 - A payment to a scheme 3 address stays unlinkable even if secp256k1 is broken later (the ML-KEM-768 part protects the shared secret). Spending still uses a secp256k1 one-time account.
 - Sepolia only for now. The registry sketch (`0x0201A0e95407A48c76825Ec0DB7626037553F954`) is unaudited. Demo: https://bench.ephemeral.money/commit
 
