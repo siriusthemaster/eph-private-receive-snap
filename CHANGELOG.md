@@ -3,6 +3,17 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1]
+
+Glamsterdam gas on Ethereum: estimate instead of a flat 21,000, plus a network-fee warning. Permissions are unchanged.
+
+### Changed
+- Ethereum now uses `stateGas` (same path as Sepolia). Withdraw calls `eth_estimateGas` instead of a flat 21,000 gas limit, so a transfer to a never-used address will not revert after Glamsterdam (measured 204,600 gas on an anvil fork and on Sepolia). Transfers to an address that already has a balance still estimate at 21,000 today.
+- If estimate fails, the snap uses a fallback above the post-fork measurements: 210,000 for ETH and 160,000 for a first ERC-20 transfer (the old 65,000 token fallback would revert).
+
+### Added
+- A warning on the home page (when the pay-link network is Ethereum), the withdraw page and the review page: the first payment or withdraw to a never-used address may cost more after Ethereum's Glamsterdam upgrade (about 10x for ETH, about 2.4x for a first USDC transfer). Transfers to an address that already has a balance stay at today's cost. This is a network change, not a product fee.
+
 ## [0.7.0]
 
 Scheme 3 by default and an EIP-7702 address poisoning warning. Permissions are unchanged.

@@ -19,6 +19,12 @@ npm: [`eph-private-receive-snap`](https://www.npmjs.com/package/eph-private-rece
 - **Look up** (home page): any 0x address or ENS name, on any of the five networks. Shows the scheme 1 address with a pay link, a full scheme 3 address if one is registered, and on Sepolia the ERC-8441 scheme 3 commitment. Commitment bytes are shown only after keccak256 and the SDK checks pass.
 - Scheme 3 uses the ERC-8441 commitment (`commitKeys`, about 160k gas) instead of writing all 1250 bytes into the registry (about 4.56M gas). Preview on Sepolia only.
 
+## Glamsterdam network fee (0.7.1)
+
+After Ethereum's Glamsterdam upgrade, the first ETH payment or withdraw to a never-used address costs about 204,600 gas (today it is 21,000). A first USDC transfer to a new holder is about 2.4 times today's cost. Later transfers to the same address stay at today's cost. This is a network change, not a product fee.
+
+The snap estimates gas on Ethereum (it no longer assumes 21,000). If the estimate is unavailable it uses a fallback of 210,000 gas for ETH and 160,000 for a token transfer, both above those measured post-fork figures. The home page, withdraw and review screens show this warning when the network is Ethereum.
+
 ## EIP-7702 address poisoning warning (0.7.0)
 - Before the withdrawal review the snap reads `eth_getCode` of the destination. Code `0xef0100` plus a delegate on the known poisoning list (`0x7bafbC8C81159fDdF5e1b825D7BA88de0007E40a`, `0x0BcbfF74764Ca86325F0A3aCfC3deD47F2e7f9BE`, from the [Ethereum Magicians report](https://ethereum-magicians.org/t/unlabeled-eip-7702-address-poisoning-infrastructure-26-687-delegated-look-alike-accounts-two-delegates/30651)) shows check P1: the address may be a look-alike of one you used before.
 

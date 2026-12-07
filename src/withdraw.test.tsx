@@ -4,7 +4,8 @@ import { installSnap } from '@metamask/snaps-jest';
 import { ANNOUNCEMENT_TOPIC, encodeAnnouncementData, generateStealthAddress } from './stealth';
 import { decodeSignedTx1559 } from './tx';
 import { mockWallet, setupAndUnlock, trackChain } from './testkit';
-import { encodeTransfer, pickGasPrice, planEth, planToken, safetyChecks } from './withdraw';
+import { CHAINS } from './chains';
+import { encodeTransfer, pickGasPrice, planEth, planToken, safetyChecks, ETH_STATE_GAS_FALLBACK, TOKEN_TRANSFER_GAS_FALLBACK, GLAMSTERDAM_FEE_NOTE } from './withdraw';
 
 const USDC = '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48';
 const PAYER = `0x${'ab'.repeat(20)}`;
@@ -36,9 +37,18 @@ describe('withdraw planning (pure)', () => {
     const d = safetyChecks({ to: DEST, payer: PAYER, ownStealthAddresses: [DEST], pastDestinations: [DEST], receivedSecondsAgo: 99999 });
     expect(d.filter((x) => x.code === 'H3').map((x) => x.level).sort()).toEqual(['block', 'warn']);
   });
+  it('Ethereum uses stateGas; fallbacks sit above post-Glamsterdam measurements', () => {
+    expect(CHAINS[0].id).toBe(1);
+    expect(CHAINS[0].stateGas).toBe(true);
+    expect(ETH_STATE_GAS_FALLBACK).toBe(210_000n);
+    expect(ETH_STATE_GAS_FALLBACK > 204_600n).toBe(true);
+    expect(TOKEN_TRANSFER_GAS_FALLBACK).toBe(160_000n);
+    expect(TOKEN_TRANSFER_GAS_FALLBACK > 151_868n).toBe(true);
+    expect(GLAMSTERDAM_FEE_NOTE).toContain('network change, not a product fee');
+  });
 });
 
-async function setup(opts: { token?: boolean; ethWei: bigint; tokenUnits?: bigint; chainId?: string; code?: (addr: string) => string }) {
+async function setup(opts: { token?: boolean; ethWei: bigint; tokenUnits?: bigint; chainId?: string; code?: (addr: string) => string; ethEstimate?: bigint }) {
   const snap = await installSnap();
   mockWallet(snap);
   const meta = await setupAndUnlock(snap);
@@ -68,7 +78,13 @@ async function setup(opts: { token?: boolean; ethWei: bigint; tokenUnits?: bigin
       case 'eth_maxPriorityFeePerGas': return '0x3b9aca00'; // 1 gwei
       case 'eth_getTransactionByHash': return { from: PAYER };
       case 'eth_getCode': return opts.code ? opts.code(String(req.params[0])) : '0x';
-      case 'eth_estimateGas': return '0xfde8'; // 65000
+      case 'eth_estimateGas': {
+        const call = req.params?.[0] || {};
+        // Token transfers keep the 65000 mock; a plain ETH transfer uses 21000 unless the test overrides ethEstimate (e.g. 204600 after Glamsterdam).
+        if (call.data && call.data !== '0x') return '0xfde8';
+        const ethEst = opts.ethEstimate ?? 21_000n;
+        return `0x${ethEst.toString(16)}`;
+      }
       case 'eth_getTransactionCount': return '0x0';
       case 'eth_sendRawTransaction': sent.push(req.params[0]); return `0x${'ef'.repeat(32)}`;
       default: return undefined;
@@ -130,7 +146,38 @@ describe('withdraw in the snap (simulation)', () => {
     expect(tx.value + 21000n * gp).toBe(10n ** 15n);
     expect(tx.maxFeePerGas).toBe(gp);
     expect(tx.chainId).toBe(1n);
+    expect(tx.gasLimit).toBe(21_000n);
     // the dapp-facing API still cannot reach any key or withdrawal
+  });
+
+  it('home and withdraw show the Glamsterdam network-fee warning on Ethereum', async () => {
+    const { home } = await setup({ ethWei: 10n ** 15n });
+    const homeText = text(home.getInterface().content);
+    expect(homeText).toContain('network fee after glamsterdam');
+    expect(homeText).toContain('network change, not a product fee');
+    await home.getInterface().clickElement('wd-0');
+    expect(text(home.getInterface().content)).toContain('network fee after glamsterdam');
+    const ui = home.getInterface();
+    await ui.typeInField('to', DEST);
+    await ui.selectInDropdown('asset', 'eth');
+    await ui.clickElement('wd-review');
+    expect(text(home.getInterface().content)).toContain('network fee after glamsterdam');
+  });
+
+  it('ETH to a never-used address uses the estimate (about 204600 after Glamsterdam), not a flat 21000', async () => {
+    const { home, s, sent } = await setup({ ethWei: 10n ** 16n, ethEstimate: 204_600n });
+    await home.getInterface().clickElement('wd-0');
+    const ui = home.getInterface();
+    await ui.typeInField('to', DEST);
+    await ui.selectInDropdown('asset', 'eth');
+    await ui.clickElement('wd-review');
+    await home.getInterface().clickElement('wd-confirm');
+    expect(sent).toHaveLength(1);
+    const { tx, from } = decodeSignedTx1559(sent[0] as string);
+    const gp = pickGasPrice(10n ** 10n, 10n ** 9n);
+    expect(from).toBe(s.stealthAddress.toLowerCase());
+    expect(tx.gasLimit).toBe(204_600n);
+    expect(tx.value + 204_600n * gp).toBe(10n ** 16n);
   });
 
   it('blocks sending back to the payer (H2) and sends nothing', async () => {

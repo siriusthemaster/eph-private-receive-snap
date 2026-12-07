@@ -181,7 +181,7 @@ describe('scheme 3 on the home page', () => {
     for (const s of secretsOf()) expect(body).not.toContain(s);
   });
 
-  it('Sepolia withdrawal without a gas estimate is refused, nothing is sent', async () => {
+  it('Sepolia withdrawal without a gas estimate uses the 210000 fallback and still sends', async () => {
     const mine = pqLogFor(PQ.metaAddress, 10n ** 15n, SEP_HEAD - 500);
     const { home, sent } = await unlocked([mine.log], { [mine.p.stealthAddress.toLowerCase()]: 10n ** 15n }, 'fail');
     await home.getInterface().clickElement('pq-scan');
@@ -189,8 +189,13 @@ describe('scheme 3 on the home page', () => {
     const ui = home.getInterface();
     await ui.typeInField('to', DEST);
     await ui.clickElement('wd-review');
-    expect(text(home.getInterface().content)).toContain('could not estimate the sepolia network fee');
-    expect(sent).toHaveLength(0);
+    const body = text(home.getInterface().content);
+    expect(body).toContain('review withdrawal');
+    expect(body).not.toContain('could not estimate');
+    await home.getInterface().clickElement('wd-confirm');
+    expect(sent).toHaveLength(1);
+    const { tx } = decodeSignedTx1559(sent[0] as string);
+    expect(tx.gasLimit).toBe(210_000n);
   });
 
   it('the scheme 1 scan is unchanged: four mainnet networks, no Sepolia', async () => {

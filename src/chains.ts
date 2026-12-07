@@ -33,6 +33,8 @@ export const CHAINS: readonly ChainCfg[] = Object.freeze([
   {
     key: 'eth', id: 1, hex: '0x1', name: 'Ethereum', explorer: 'https://etherscan.io', explorerName: 'Etherscan',
     logRange: 5_000, lookback: 50_000, fromBlock: null, pauseMs: 0, fee: 'l1',
+    // Glamsterdam (mainnet not before mid-Jan 2027): ETH to a never-used address is about 204,600 gas. Estimate, do not hardcode 21,000. Safe today: estimate to a used EOA is still 21,000.
+    stateGas: true,
     knownTokens: {
       '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48': { symbol: 'USDC', decimals: 6 },
       '0xdac17f958d2ee523a2206206994597c13d831ec7': { symbol: 'USDT', decimals: 6 },

@@ -6,7 +6,12 @@ export const ERC20_TRANSFER = 'a9059cbb';
 export const ERC20_BALANCE_OF = '70a08231';
 export const ERC20_DECIMALS = '313ce567';
 export const ETH_TRANSFER_GAS = 21_000n;
-export const TOKEN_TRANSFER_GAS_FALLBACK = 65_000n;
+/** Fallback when eth_estimateGas fails on a stateGas chain (Ethereum after Glamsterdam, Sepolia now). Above the measured 204,600 for ETH to a never-used address. */
+export const ETH_STATE_GAS_FALLBACK = 210_000n;
+/** Fallback when eth_estimateGas fails for an ERC-20 transfer. Above the measured 151,868 for a first USDC transfer to a new holder after Glamsterdam. Was 65,000, which would revert. */
+export const TOKEN_TRANSFER_GAS_FALLBACK = 160_000n;
+export const GLAMSTERDAM_FEE_NOTE =
+  "The first payment or withdraw to a never-used address may cost more after Ethereum's Glamsterdam upgrade (about 10x for ETH, about 2.4x for a first USDC transfer). Transfers to an address that already has a balance stay at today's cost. This is a network change, not a product fee.";
 export const KNOWN_TOKENS: Record<string, { symbol: string; decimals: number }> = {
   '0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48': { symbol: 'USDC', decimals: 6 },
   '0xdac17f958d2ee523a2206206994597c13d831ec7': { symbol: 'USDT', decimals: 6 },
@@ -91,7 +96,7 @@ export function feeCaps(model: 'l1' | 'arbitrum' | 'op', baseFee: bigint, priori
   return { maxFeePerGas: p, maxPriorityFeePerGas: p }; // fee == tip cap: effective price is exactly p, the ETH sweep leaves no dust
 }
 
-/** Gas limit from an estimate: Ethereum/OP plain transfers stay at exactly 21000; anything else gets 20% headroom. */
+/** Gas limit from an estimate: a plain 21000 transfer stays at 21000; anything else gets 20% headroom. Do not use this on stateGas chains (use the estimate as is, or ETH_STATE_GAS_FALLBACK). */
 export function gasFromEstimate(estimate: bigint) {
   return estimate === ETH_TRANSFER_GAS ? estimate : (estimate * 6n) / 5n;
 }

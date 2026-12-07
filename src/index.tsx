@@ -48,6 +48,8 @@ import type { Keys } from './stealth';
 import {
   ERC20_DECIMALS,
   ETH_TRANSFER_GAS,
+  ETH_STATE_GAS_FALLBACK,
+  GLAMSTERDAM_FEE_NOTE,
   L1_FEE_FALLBACK,
   OP_GAS_ORACLE,
   TOKEN_TRANSFER_GAS_FALLBACK,
@@ -864,6 +866,11 @@ function withdrawUi(f: Found, p: Pending, msg?: string) {
         <Address address={f.stealthAddress as `0x${string}`} />
       </Row>
       <Text>Balance: {rowLabel(f)}</Text>
+      {chainOf(f).id === 1 ? (
+        <Banner title="Network fee after Glamsterdam" severity="warning">
+          <Text>{GLAMSTERDAM_FEE_NOTE}</Text>
+        </Banner>
+      ) : null}
       <Form name="wd-form">
         <Field label="Send to (a fresh wallet that is not linked to you)">
           <Input name="to" placeholder="0x..." value={p.to ?? ''} />
@@ -902,6 +909,11 @@ function reviewUi(f: Found, p: Pending) {
       <Row label="Network fee (max)">
         <Text>{formatEth(r.fee)}</Text>
       </Row>
+      {(r.chainId ?? 1) === 1 ? (
+        <Banner title="Network fee after Glamsterdam" severity="warning">
+          <Text>{GLAMSTERDAM_FEE_NOTE}</Text>
+        </Banner>
+      ) : null}
       {r.l1Fee ? (
         <Row label="Includes L1 data fee reserve">
           <Text>{formatEth(r.l1Fee)}</Text>
@@ -1011,15 +1023,15 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
     gasLimit = await bestEffort(async () => gasFromEstimate(BigInt(await rpc('eth_estimateGas', [{ from: f.stealthAddress, to, value: '0x1' }]))), null as bigint | null);
     if (gasLimit === null) return `Could not estimate the ${c.name} network fee. Nothing was sent, try again.`;
   } else if (c.stateGas) {
-    // New-account state gas (live on Sepolia: about 207k to a never-used address) makes a flat 21000 revert: always estimate.
+    // New-account state gas (Sepolia now, Ethereum after Glamsterdam: about 204,600 to a never-used address) makes a flat 21000 revert: always estimate.
     // Use the estimate as is, no +20%: fee cap == tip cap, so any unused gas is refunded to the one-time address and stays
     // there as dust (a +20% limit left about 9% of a 0.0005 ETH payment behind in the Flask test). The node's estimate is the
-    // lowest limit that succeeds and a plain transfer does not depend on the value. Turn stateGas on for a mainnet chain when it ships there.
+    // lowest limit that succeeds and a plain transfer does not depend on the value. If estimate fails, use ETH_STATE_GAS_FALLBACK (210,000), which is above the measured 204,600.
     gasLimit = await bestEffort(async () => {
       const est = BigInt(await rpc('eth_estimateGas', [{ from: f.stealthAddress, to, value: '0x1' }]));
       return est <= ETH_TRANSFER_GAS ? ETH_TRANSFER_GAS : est;
     }, null as bigint | null);
-    if (gasLimit === null) return `Could not estimate the ${c.name} network fee. Nothing was sent, try again.`;
+    if (gasLimit === null) gasLimit = ETH_STATE_GAS_FALLBACK;
   } else {
     gasLimit = await bestEffort(async () => {
       const code = await rpc('eth_getCode', [to, 'latest']);
@@ -1303,6 +1315,11 @@ function homeUi(meta: string, state: State, note?: string, regNote?: string) {
   return (
     <Box>
       <Heading>Receive privately</Heading>
+      {(state.linkChain ?? 'eth') === 'eth' ? (
+        <Banner title="Network fee after Glamsterdam" severity="warning">
+          <Text>{GLAMSTERDAM_FEE_NOTE}</Text>
+        </Banner>
+      ) : null}
       {account ? (
         <Row label="Keys from account">
           <Address address={account as `0x${string}`} />
