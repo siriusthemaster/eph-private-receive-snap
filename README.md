@@ -1,5 +1,9 @@
 # Receive Privately by ephemeral
 
+[![npm](https://img.shields.io/npm/v/eph-private-receive-snap)](https://www.npmjs.com/package/eph-private-receive-snap)
+[![release](https://img.shields.io/github/v/release/siriusthemaster/eph-private-receive-snap)](https://github.com/siriusthemaster/eph-private-receive-snap/releases)
+[![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE.APACHE2)
+
 Receive ETH and tokens privately in MetaMask with ERC-5564 stealth addresses (scheme 1, secp256k1 with view tags).
 
 npm: [`eph-private-receive-snap`](https://www.npmjs.com/package/eph-private-receive-snap) · Snap ID: `npm:eph-private-receive-snap`
