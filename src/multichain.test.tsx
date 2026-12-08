@@ -52,7 +52,9 @@ function announce(meta: string, block: number, o: { token?: string; units?: bigi
 }
 
 /** Per-chain JSON-RPC simulation. Records every request (method, chain, params) so tests can check routing and secrets. */
-function mockChains(snap: any, sims: Record<string, ChainSim>, opts: { known?: string[]; start?: string } = {}) {
+function mockChains(snap: any, simsIn: Record<string, ChainSim>, opts: { known?: string[]; start?: string } = {}) {
+  // 0.8.0: the main Scan also reads scheme 3 on every registry network, Sepolia included. An empty Sepolia keeps the mock answering.
+  const sims: Record<string, ChainSim> = { '0xaa36a7': { head: 7_000_000, baseFee: 10n ** 9n, logs: [], balances: {} }, ...simsIn };
   const chain = trackChain(snap, { start: opts.start ?? '0x1', known: opts.known });
   const calls: { chain: string; method: string; params: any }[] = [];
   const sent: { chain: string; raw: string }[] = [];
@@ -70,9 +72,10 @@ function mockChains(snap: any, sims: Record<string, ChainSim>, opts: { known?: s
         if (sim.maxRange && to - from + 1 > sim.maxRange) throw new Error(`query exceeds max block range ${sim.maxRange}`);
         pages[chain.current] = (pages[chain.current] ?? 0) + 1;
         if (sim.rateLimitAfter !== undefined && (pages[chain.current] as number) > sim.rateLimitAfter) throw Object.assign(new Error('Too Many Requests'), { code: 429 });
+        const schemeTopic = req.params[0].topics?.[1];
         return sim.logs.filter((l) => {
           const b = parseInt(l.blockNumber, 16);
-          return b >= from && b <= to;
+          return b >= from && b <= to && (!schemeTopic || String(l.topics[1]).toLowerCase() === String(schemeTopic).toLowerCase());
         });
       }
       case 'eth_getBalance': return `0x${(sim.balances[lo(req.params[0])] ?? 0n).toString(16)}`;
@@ -217,7 +220,7 @@ describe('per-chain scan', () => {
       t = text(home.getInterface().content);
     }
     expect(t).toContain(base.s.stealthAddress.toLowerCase().slice(2, 10));
-    const ok = calls.filter((x) => x.method === 'eth_getLogs' && x.chain === '0x2105').map((x) => [parseInt(x.params[0].fromBlock, 16), parseInt(x.params[0].toBlock, 16)] as const).filter(([f, to]) => to - f + 1 <= 10_000);
+    const ok = calls.filter((x) => x.method === 'eth_getLogs' && x.chain === '0x2105' && String(x.params[0].topics?.[1]).endsWith('1')).map((x) => [parseInt(x.params[0].fromBlock, 16), parseInt(x.params[0].toBlock, 16)] as const).filter(([f, to]) => to - f + 1 <= 10_000);
     // contiguous coverage from the start block to the head
     expect(ok[0]?.[0]).toBe(BASE_HEAD - 14 * 43_200);
     for (let i = 1; i < ok.length; i++) expect(ok[i]?.[0]).toBe((ok[i - 1]?.[1] as number) + 1);
