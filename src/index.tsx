@@ -67,6 +67,7 @@ import {
 import type { Check } from './withdraw';
 import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, PQ_CHAINS, SEPOLIA, chainById, chainByKey, chainOf, isRangeError, isRateLimit, startBlock, txUrl } from './chains';
 import { CLASSICAL_ONLY_NOTE, PQ_SCHEME_ID, pqKeysFromMaster, registerPqKeysRequest, pqLogFilter, pqMasterFromSignatureAndPin, pqStealthPrivateKey, scanPq } from './pq';
+import { pqWithdrawLabel, type PqReceiveLabel } from './pqlabel';
 import type { RawLog, SnapPqKeys } from './pq';
 import type { ChainCfg } from './chains';
 import {
@@ -132,6 +133,8 @@ type Pending = {
     maxPriorityFeePerGas: string;
     /** total max fee incl. the OP-stack L1 data fee reserve */
     fee: string;
+    /** Honest PQ label of this withdrawal (scheme 3 discovery + destination Account Facts). */
+    pqLabel?: PqReceiveLabel;
     l1Fee?: string;
     amountText: string;
     checks: Check[];
@@ -920,7 +923,7 @@ function reviewUi(f: Found, p: Pending) {
         </Row>
       ) : null}
       {r.checks.map((c) => (
-        <Banner title={c.level === 'block' ? `Blocked (${c.code})` : `Check (${c.code})`} severity={c.level === 'block' ? 'danger' : 'warning'}>
+        <Banner title={c.code === 'PQ' ? 'Post-quantum status' : c.level === 'block' ? `Blocked (${c.code})` : `Check (${c.code})`} severity={c.code === 'PQ' ? 'info' : c.level === 'block' ? 'danger' : 'warning'}>
           <Text>{c.text}</Text>
         </Banner>
       ))}
@@ -997,6 +1000,12 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
   if (classifyRecipientCode(to, toCode).knownPoisoning) {
     checks.unshift({ level: 'warn', code: 'P1', text: POISONING_WARNING });
   }
+  // Honest PQ label (scheme 3 discovery + destination Account Facts). Informational; never blocks.
+  let pqLabel: PqReceiveLabel | undefined;
+  {
+    pqLabel = await pqWithdrawLabel({ request: (a) => rpc(a.method, a.params ?? []) }, f.scheme === PQ_SCHEME_ID ? PQ_SCHEME_ID : 1, to);
+    for (const line of pqLabel.lines) checks.push({ level: 'warn', code: 'PQ', text: line });
+  }
   if (payerTx && payerTx.toLowerCase() === to.toLowerCase() && !checks.some((ch) => ch.code === 'H2')) {
     checks.unshift({ level: 'block', code: 'H2', text: 'This is the wallet that sent the payment. Sending back links the payment to you.' });
   }
@@ -1014,7 +1023,7 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
     const plan = planToken(f.token, to, bal, eth, gasPrice, gasLimit, l1);
     if (!plan.ok) return plan.needWei ? `${plan.reason} Needed: ${formatEth(plan.needWei)}.` : plan.reason;
     if (plan.kind !== 'token') return 'Unexpected plan.';
-    p.review = { ...common, kind: 'token', txTo: plan.txTo, value: '0', data: plan.data, gasLimit: plan.gasLimit.toString(), fee: plan.fee.toString(), l1Fee: l1 ? l1.toString() : undefined, amountText: `${formatUnits(bal, f.tokenDecimals ?? 18)} ${f.tokenSymbol ?? 'tokens'}` };
+    p.review = { ...common, kind: 'token', txTo: plan.txTo, value: '0', data: plan.data, gasLimit: plan.gasLimit.toString(), fee: plan.fee.toString(), l1Fee: l1 ? l1.toString() : undefined, amountText: `${formatUnits(bal, f.tokenDecimals ?? 18)} ${f.tokenSymbol ?? 'tokens'}`, pqLabel };
     return null;
   }
   let gasLimit: bigint | null;
@@ -1043,7 +1052,7 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
   const plan = planEth(eth, gasPrice, gasLimit, l1);
   if (!plan.ok) return plan.needWei ? `${plan.reason} Needed: ${formatEth(plan.needWei)} more.` : plan.reason;
   if (plan.kind !== 'eth') return 'Unexpected plan.';
-  p.review = { ...common, kind: 'eth', txTo: to, value: plan.value.toString(), data: '0x', gasLimit: plan.gasLimit.toString(), fee: plan.fee.toString(), l1Fee: l1 ? l1.toString() : undefined, amountText: formatEth(plan.value) };
+  p.review = { ...common, kind: 'eth', txTo: to, value: plan.value.toString(), data: '0x', gasLimit: plan.gasLimit.toString(), fee: plan.fee.toString(), l1Fee: l1 ? l1.toString() : undefined, amountText: formatEth(plan.value), pqLabel };
   return null;
 }
 
@@ -1128,7 +1137,7 @@ function pqUi(state: State) {
   return (
     <Section>
       <Heading>Default receive address (ERC-8441 scheme 3)</Heading>
-      <Text>Scheme 3 is the default. Discovery is hybrid ML-KEM-768 plus secp256k1: linking a payment to you needs both to be broken. Spending stays on secp256k1, like every Ethereum account, so this is not post-quantum spending. Same account and PIN, separate keys.</Text>
+      <Text>Scheme 3 is the default. Discovery is post-quantum hybrid (ML-KEM-768 plus secp256k1): linking a payment to you needs both to be broken. Spending stays ECDSA at every one-time address, so this is not post-quantum spending. It becomes post-quantum only after a sweep into an account that reads post-quantum only under Post-Quantum Account Facts, on code this snap has reviewed (none yet). Same account and PIN, separate keys.</Text>
       <Text>{`Scheme 3 receive address (${PQ_META_BYTES_TEXT})`}</Text>
       <Copyable value={k.metaUri} />
       <Text>Commitment, keccak256 of the address (what commitKeys stores)</Text>
