@@ -58,6 +58,7 @@ import {
   feeCaps,
   formatUnits,
   gasFromEstimate,
+  isSaneDecimals,
   isAddress,
   l1Reserve,
   planEth,
@@ -153,7 +154,12 @@ type KeySet = { meta: string; pSpend: string; pView: string; pqMaster?: string }
 type SigKeys = { version: 3; account: string; meta: string; pSpend: string; pView: string; pqMaster: string; legacy?: KeySet | null; lastUsed?: number };
 type Settings = { autoLockMin?: number; decoys?: boolean; manualBroadcast?: boolean };
 type UnlockTrace = { step: 'account' | 'pin' | 'sign' | 'derive'; at: number };
-type ChainScan = { lastBlock: number | null; span?: number };
+type ChainScan = {
+  lastBlock: number | null;
+  span?: number;
+  /** Oldest block this cursor has scanned. Missing in state saved before this field existed (then it is estimated, see oldestScanned). */
+  oldest?: number | null;
+};
 /** lastBlock is the Ethereum cursor (kept in sync with scans['1'] so a 0.2.x downgrade does not rescan). scans holds one cursor per chain id. */
 type State = {
   /** 3 once lastMeta is a generation 3 address. Missing = lastMeta (if any) came from 0.2.1 to 0.4.x. */
@@ -635,7 +641,22 @@ function scanCursor(state: State, c: ChainCfg): ChainScan {
 
 const sameFound = (a: Found, chainId: number, addr: string) => (a.chainId ?? 1) === chainId && a.stealthAddress.toLowerCase() === addr.toLowerCase();
 
-export type ChainScanResult = { chain: string; checked: number; upToBlock: number | null; head: number | null; done: boolean; error?: string };
+export type ChainScanResult = {
+  chain: string;
+  checked: number;
+  upToBlock: number | null;
+  head: number | null;
+  done: boolean;
+  error?: string;
+  /** Oldest block scanned on this network so far (all scans, including Scan further back). */
+  oldest?: number | null;
+  /** Oldest block worth scanning on this network (0, or the chain's first Announcement block). */
+  floor?: number;
+  /** True when blocks older than `oldest` were scanned by a Scan further back press. */
+  back?: boolean;
+  /** Scan further back reached the network's floor. */
+  caughtUp?: boolean;
+};
 
 /** Scan one chain from its own cursor. Progress is saved after every page, so a rate limit or a closed popup resumes where it stopped. */
 export const DECOY_POOL_MAX = 64;
@@ -685,6 +706,7 @@ async function scanChain(sets: { gen: 2 | 3; keys: Keys }[], c: ChainCfg): Promi
     }
     cur.lastBlock = to;
     if (c.id === 1) state.lastBlock = to;
+    if (cur.oldest == null) cur.oldest = from; // first page that was read: nothing older has been checked
     from = to + 1;
     chunks += 1;
     await setState(state);
@@ -692,7 +714,7 @@ async function scanChain(sets: { gen: 2 | 3; keys: Keys }[], c: ChainCfg): Promi
   }
   await refreshMany(state, c, state.found.filter((f) => chainOf(f).id === c.id));
   await setState(state);
-  return { chain: c.name, checked, upToBlock: cur.lastBlock, head, done: (cur.lastBlock ?? -1) >= head, error };
+  return { chain: c.name, checked, upToBlock: cur.lastBlock, head, done: (cur.lastBlock ?? -1) >= head, error, oldest: oldestScanned(cur, c), floor: scanFloor(c) };
 }
 
 /** Scan new ERC-5564 announcements on the chosen chains (default all four), keep the ones that are ours, refresh balances. */
@@ -754,6 +776,7 @@ async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): 
       }
     }
     cur.lastBlock = to;
+    if (cur.oldest == null) cur.oldest = from;
     from = to + 1;
     chunks += 1;
     await setState(state);
@@ -762,7 +785,7 @@ async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): 
   // scheme 3 found something new, so one press does not double the balance reads (and the decoy reads).
   if (added > 0) await refreshMany(state, c, state.found.filter((f) => chainOf(f).id === c.id));
   await setState(state);
-  return { chain: `${c.name} (scheme 3)`, checked, upToBlock: cur.lastBlock, head, done: (cur.lastBlock ?? -1) >= head, error };
+  return { chain: `${c.name} (scheme 3)`, checked, upToBlock: cur.lastBlock, head, done: (cur.lastBlock ?? -1) >= head, error, oldest: oldestScanned(cur, c), floor: scanFloor(c) };
 }
 
 export async function scanPqAll(chains: readonly ChainCfg[] = PQ_CHAINS) {
@@ -792,10 +815,165 @@ export async function scanHybrid(only?: string) {
   return { checked: r1.checked + r3.checked, found: r3.found, results: [...r1.results, ...r3.results], done: r1.done && r3.done };
 }
 
-export function scanNote(r: Awaited<ReturnType<typeof scan>>) {
+/** Oldest block that can hold an Announcement on this network. */
+export function scanFloor(c: ChainCfg) {
+  return c.fromBlock ?? 0;
+}
+
+/**
+ * Oldest block scanned so far for a cursor. State saved by an older version has no `oldest`: the first scan of such a cursor
+ * started at most one lookback window before the block it reached, so that estimate is used (it can only be too recent when the
+ * first scan stopped early, and then Scan further back re-reads blocks that were already scanned, which is harmless).
+ */
+export function oldestScanned(cur: ChainScan, c: ChainCfg): number | null {
+  if (cur.oldest != null) return cur.oldest;
+  if (cur.lastBlock == null) return null;
+  const window = c.lookback > 0 ? c.lookback : 0;
+  return Math.max(scanFloor(c), cur.lastBlock - window);
+}
+
+const fmtBlock = (n: number) => n.toLocaleString('en-US');
+
+export function scanNote(r: { results: ChainScanResult[] }) {
   return r.results
-    .map((x) => (x.error ? x.error : `${x.chain}: checked ${x.checked} announcements up to block ${x.upToBlock}.${x.done ? '' : ' More blocks left, press Scan again.'}`))
+    .map((x) => {
+      if (x.error) return x.error;
+      const range = x.oldest != null && x.upToBlock != null ? ` in blocks ${fmtBlock(x.oldest)} to ${fmtBlock(x.upToBlock)}` : '';
+      const older =
+        x.oldest != null && x.floor != null && x.oldest > x.floor
+          ? ` Older blocks were not checked: press Scan further back${x.back ? ' again' : ''} to look for older payments.`
+          : x.back && x.caughtUp
+            ? ' The oldest blocks of this network are now checked.'
+            : '';
+      const more = !x.back && !x.done ? ' More blocks left, press Scan again.' : '';
+      return `${x.chain}: checked ${x.checked} announcements${range}${x.back ? '' : ` up to block ${x.upToBlock}`}.${more}${older}`;
+    })
     .join(' ');
+}
+
+/** Blocks covered by one Scan further back press on this network. */
+function backWindow(c: ChainCfg) {
+  return c.lookback > 0 ? c.lookback : Math.max(MIN_LOG_RANGE, c.logRange) * MAX_CHUNKS_PER_SCAN;
+}
+
+/**
+ * Scan the blocks just below the oldest block scanned so far (scheme 1 and scheme 3 cursors), down to the network's floor.
+ * Pages go from the top down and `oldest` moves down after every page, so an interrupted press leaves no gap.
+ */
+async function scanBackCursor(
+  state: State,
+  cur: ChainScan,
+  c: ChainCfg,
+  label: string,
+  filter: (from: number, to: number) => unknown,
+  onLogs: (logs: any[]) => number,
+): Promise<ChainScanResult> {
+  const floor = scanFloor(c);
+  let oldest = oldestScanned(cur, c);
+  if (oldest == null) {
+    // Nothing scanned yet on this network: a normal scan covers the first window.
+    return { chain: label, checked: 0, upToBlock: cur.lastBlock, head: null, done: false, oldest: null, floor, back: true, error: `${label}: nothing scanned yet, press Scan first.` };
+  }
+  let span = Math.max(MIN_LOG_RANGE, Math.min(cur.span ?? c.logRange, c.logRange));
+  let chunks = 0;
+  let checked = 0;
+  let error: string | undefined;
+  // One press covers at most one lookback window (Ethereum: 50,000 blocks), however many pages that takes.
+  const limit = Math.max(floor, oldest - backWindow(c));
+  while (oldest > limit && chunks < MAX_CHUNKS_PER_SCAN) {
+    const to = oldest - 1;
+    const from = Math.max(limit, oldest - span);
+    let logs: any[];
+    try {
+      logs = await rpc('eth_getLogs', [filter(from, to)]);
+    } catch (e) {
+      if (isRangeError(e) && span > MIN_LOG_RANGE) {
+        span = Math.max(MIN_LOG_RANGE, Math.floor(span / 2));
+        cur.span = span;
+        continue;
+      }
+      error = isRateLimit(e) ? `${c.name} RPC is rate limiting. Progress is kept, press Scan further back again in a minute.` : `${c.name}: ${safeMessage(e)}`;
+      break;
+    }
+    checked += onLogs(logs ?? []);
+    oldest = from;
+    cur.oldest = from;
+    chunks += 1;
+    await setState(state);
+    if (c.pauseMs && oldest > limit && chunks < MAX_CHUNKS_PER_SCAN) await new Promise((r) => setTimeout(r, c.pauseMs));
+  }
+  return { chain: label, checked, upToBlock: cur.lastBlock, head: null, done: (cur.lastBlock ?? -1) >= 0, oldest, floor, back: true, error, caughtUp: oldest <= floor };
+}
+
+const scheme1Filter = (from: number, to: number) => ({
+  address: ANNOUNCER,
+  topics: [ANNOUNCEMENT_TOPIC, SCHEME_TOPIC],
+  fromBlock: `0x${from.toString(16)}`,
+  toBlock: `0x${to.toString(16)}`,
+});
+
+/** Scan further back on the chosen networks (default all), for scheme 1 and scheme 3 announcements. */
+export async function scanFurtherBack(only?: string) {
+  const sess = await loadSession();
+  if (!sess) throw new LockedError();
+  const sets = scheme1Sets(sess.sk);
+  const pq = pqSets(sess.sk);
+  const one = only && only !== 'all' ? chainByKey(only) : undefined;
+  const targets = one ? [one] : [...CHAINS];
+  const results: ChainScanResult[] = [];
+  for (const c of targets) {
+    try {
+      await useChain(c);
+      let state = await getState();
+      const cur = scanCursor(state, c);
+      results.push(
+        await scanBackCursor(state, cur, c, c.name, scheme1Filter, (logs) => {
+          let n = 0;
+          for (const log of logs) {
+            const a = decodeAnnouncementLog(log);
+            if (!a) continue;
+            n += 1;
+            for (const set of sets) {
+              const mine = checkAnnouncement(set.keys, a.ephemeralPublicKey, a.viewTag, a.stealthAddress);
+              if (!mine) continue;
+              if (!state.found.some((f) => sameFound(f, c.id, mine))) {
+                state.found.push({ chainId: c.id, gen: set.gen, stealthAddress: mine, ephemeralPublicKey: a.ephemeralPublicKey, token: a.token, blockNumber: a.blockNumber, txHash: a.txHash, caller: a.caller });
+              }
+              break;
+            }
+          }
+          return n;
+        }),
+      );
+      if (PQ_CHAINS.some((p) => p.id === c.id)) {
+        state = await getState();
+        state.scans = state.scans ?? {};
+        const pcur = state.scans[`pq:${c.id}`] as ChainScan | undefined;
+        // Scheme 3 on this network was never scanned: nothing to extend backwards, and no note about it.
+        if (pcur && oldestScanned(pcur, c) != null) results.push(
+          await scanBackCursor(state, pcur, c, `${c.name} (scheme 3)`, (from, to) => pqLogFilter(from, to), (logs) => {
+            let n = 0;
+            for (const [i, set] of pq.entries()) {
+              const r = scanPq(set.k, logs);
+              if (i === 0) n += r.checked;
+              for (const m of r.found) {
+                if (state.found.some((f) => sameFound(f, c.id, m.stealthAddress))) continue;
+                state.found.push({ chainId: c.id, gen: set.gen, scheme: PQ_SCHEME_ID, stealthAddress: m.stealthAddress, ephemeralPublicKey: '', token: m.token, blockNumber: m.blockNumber, txHash: m.txHash, caller: m.caller, pqLog: m.pqLog });
+              }
+            }
+            return n;
+          }),
+        );
+      }
+      state = await getState();
+      await refreshMany(state, c, state.found.filter((f) => chainOf(f).id === c.id));
+      await setState(state);
+    } catch (e) {
+      if (e instanceof LockedError) throw e;
+      results.push({ chain: c.name, checked: 0, upToBlock: null, head: null, done: false, error: e instanceof ChainUnavailableError ? e.message : `${c.name}: ${safeMessage(e)}` });
+    }
+  }
+  return { checked: results.reduce((n, r) => n + r.checked, 0), results };
 }
 
 /** Remember another person's one-time address (public, from an Announcement) as a decoy for later balance reads. */
@@ -858,22 +1036,49 @@ async function refreshBalances(f: Found) {
     if (known) {
       f.tokenDecimals = known.decimals;
       f.tokenSymbol = known.symbol;
-    } else if (f.tokenDecimals === undefined) {
+    } else if (f.tokenDecimals === undefined || !isSaneDecimals(f.tokenDecimals)) {
+      // Stored values are re-checked too, so an entry saved by an older version with a hostile decimals() heals on the next scan.
+      if (f.tokenDecimals !== undefined) delete f.tokenDecimals;
       const decimals = await bestEffort(async () => Number(BigInt(await rpc('eth_call', [{ to: token, data: `0x${ERC20_DECIMALS}` }, 'latest']))), undefined as number | undefined);
-      if (decimals !== undefined) {
+      if (isSaneDecimals(decimals)) {
         f.tokenDecimals = decimals;
         f.tokenSymbol = 'tokens';
+      } else if (decimals !== undefined) {
+        f.tokenSymbol = 'unknown token';
       }
     }
   }
 }
 
+/** Token amount for the withdraw review. An unknown or hostile decimals() shows raw base units, never a wrong decimal point. */
+function tokenAmountText(bal: bigint, f: Found) {
+  if (f.tokenDecimals !== undefined && !isSaneDecimals(f.tokenDecimals)) return `${bal} raw units (unknown token)`;
+  return `${formatUnits(bal, f.tokenDecimals ?? 18)} ${f.tokenSymbol ?? 'tokens'}`;
+}
+
 const netLabel = (f: Found) => `${chainOf(f).name}${f.scheme === PQ_SCHEME_ID ? ' (scheme 3)' : ''}${(f.gen ?? 2) === 2 ? ', old address' : ''}`;
+
+/** Base units of a stored balance, or null when the stored value is not an integer string. */
+function storedUnits(v: string | undefined) {
+  try {
+    return BigInt(v ?? '0');
+  } catch {
+    return null;
+  }
+}
 
 function rowLabel(f: Found) {
   const eth = formatEth(f.balanceWei ?? '0');
   if (!f.token) return eth;
-  return `${formatUnits(BigInt(f.tokenBalance ?? '0'), f.tokenDecimals ?? 18)} ${f.tokenSymbol ?? 'tokens'} + ${eth}`;
+  // One broken entry (a token with a hostile decimals(), or a corrupt stored balance) must not break the whole home page.
+  try {
+    const bal = storedUnits(f.tokenBalance);
+    if (bal === null) return `unreadable token balance + ${eth}`;
+    if (f.tokenDecimals !== undefined && !isSaneDecimals(f.tokenDecimals)) return `${bal} raw units (unknown token) + ${eth}`;
+    return `${formatUnits(bal, f.tokenDecimals ?? 18)} ${f.tokenSymbol ?? 'tokens'} + ${eth}`;
+  } catch {
+    return `unreadable token + ${eth}`;
+  }
 }
 
 function withdrawUi(f: Found, p: Pending, msg?: string) {
@@ -1044,7 +1249,7 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
     const plan = planToken(f.token, to, bal, eth, gasPrice, gasLimit, l1);
     if (!plan.ok) return plan.needWei ? `${plan.reason} Needed: ${formatEth(plan.needWei)}.` : plan.reason;
     if (plan.kind !== 'token') return 'Unexpected plan.';
-    p.review = { ...common, kind: 'token', txTo: plan.txTo, value: '0', data: plan.data, gasLimit: plan.gasLimit.toString(), fee: plan.fee.toString(), l1Fee: l1 ? l1.toString() : undefined, amountText: `${formatUnits(bal, f.tokenDecimals ?? 18)} ${f.tokenSymbol ?? 'tokens'}`, pqLabel };
+    p.review = { ...common, kind: 'token', txTo: plan.txTo, value: '0', data: plan.data, gasLimit: plan.gasLimit.toString(), fee: plan.fee.toString(), l1Fee: l1 ? l1.toString() : undefined, amountText: tokenAmountText(bal, f), pqLabel };
     return null;
   }
   let gasLimit: bigint | null;
@@ -1433,6 +1638,8 @@ function homeUi(meta: string, state: State, note?: string, regNote?: string) {
       <Divider />
       <Button name="scan">Scan all networks</Button>
       <Text>Scans scheme 3 and scheme 1 on each network, with the same one-time keys.</Text>
+      <Button name="scan-back">Scan further back</Button>
+      <Text>The first scan on a network only looks back a limited window (Ethereum: the last 50,000 blocks, about 7 days). Scan further back checks older blocks, one window per press.</Text>
       <Form name="scan-form">
         <Field label="Or scan one network">
           <Dropdown name="scanChain" value={state.scanChain ?? 'eth'}>
@@ -1629,6 +1836,16 @@ export const onUserInput: OnUserInputHandler = async ({ id, event, context }) =>
       }
       const r = await scanHybrid(only);
       note = scanNote(r);
+    } catch (e) {
+      note = `Scan failed: ${(e as Error).message}`;
+    }
+    await snap.request({ method: 'snap_updateInterface', params: { id, ui: homeUi(keys.meta, await getState(), note) } });
+    return;
+  }
+  if (event.type === UserInputEventType.ButtonClickEvent && event.name === 'scan-back') {
+    let note: string;
+    try {
+      note = scanNote(await scanFurtherBack('all'));
     } catch (e) {
       note = `Scan failed: ${(e as Error).message}`;
     }

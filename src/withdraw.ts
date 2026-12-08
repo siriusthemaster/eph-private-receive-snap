@@ -77,7 +77,17 @@ export function planToken(token: string, to: string, tokenBalance: bigint, ethBa
   return { ok: true, kind: 'token', token, amount: tokenBalance, gasLimit, gasPrice, fee, data: encodeTransfer(to, tokenBalance), txTo: token, value: 0n };
 }
 
+/** Largest token decimals() value the snap trusts. Real ERC-20s use at most 36; anything else is a broken or hostile token. */
+export const MAX_TOKEN_DECIMALS = 36;
+
+/** True for a decimals() value that is safe to store and to pass to formatUnits (an integer from 0 to 36). */
+export function isSaneDecimals(d: unknown): d is number {
+  return typeof d === 'number' && Number.isInteger(d) && d >= 0 && d <= MAX_TOKEN_DECIMALS;
+}
+
 export function formatUnits(v: bigint, decimals: number, maxFrac = 6) {
+  // Never throw on a hostile decimals value: show the raw base units instead (the home page renders every stored payment).
+  if (!isSaneDecimals(decimals)) return `${v} (raw units)`;
   const base = 10n ** BigInt(decimals);
   const whole = v / base;
   const frac = (v % base).toString().padStart(decimals, '0').slice(0, maxFrac).replace(/0+$/u, '');
