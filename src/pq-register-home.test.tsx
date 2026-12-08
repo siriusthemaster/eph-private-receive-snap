@@ -84,7 +84,7 @@ describe('register scheme 3 from the home page', () => {
     const { snap, w, chain, sent } = await unlocked();
     const content = (await snap.onHomePage()).getInterface().content;
     const body = text(content);
-    expect(body).toContain('register it on sepolia');
+    expect(body).toContain('register both schemes');
     expect(body).toContain(REGISTRY.toLowerCase());
     const data = encodeRegisterKeys(hexToBytes(PQ.metaAddress.slice(2)), 3);
     expect(data.slice(0, 10)).toBe('0x042c7aa3'); // registerKeys(uint256,bytes)
@@ -100,7 +100,7 @@ describe('register scheme 3 from the home page', () => {
     const snap = await installSnap();
     mockWallet(snap);
     const body = text((await snap.onHomePage()).getInterface().content);
-    expect(body).not.toContain('register it on sepolia');
+    expect(body).not.toContain('register both schemes');
     expect(body).not.toContain('0x042c7aa3');
   });
 });

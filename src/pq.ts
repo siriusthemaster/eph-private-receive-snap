@@ -25,6 +25,7 @@ import type { PqKeys, PqLog } from '@ephmoney/stealth-receive/pq';
 import { canonicalRs, pinProblem } from './sigkeys';
 import { ANNOUNCER, REGISTRY, decodeAnnouncementLog } from './stealth';
 import { SEPOLIA } from './chains';
+import type { ChainCfg } from './chains';
 
 export const PQ_SCHEME_ID = 3;
 /** Scheme the snap uses by default: ERC-8441 scheme 3. */
@@ -91,17 +92,18 @@ export function commitKeysRequest(k: SnapPqKeys) {
 
 /**
  * registerKeys(3, 1250 bytes) for the canonical ERC-6538 registry (0.6.0-pq). The full meta-address goes on-chain, so a sender
- * needs no commitment log search: stealthMetaAddressOf(registrant, 3) returns the bytes. Sepolia only while scheme 3 is a preview.
+ * needs no commitment log search: stealthMetaAddressOf(registrant, 3) returns the bytes. 0.8.0: any network where the canonical
+ * registry exists (default Sepolia, as before). ERC-8441 is a draft, so the home page says so next to the data.
  * 40 new storage slots: 4,563,557 gas measured on Sepolia (5 Dec 2026, with its state gas pricing); roughly 1M under classic
  * EIP-2929 pricing. Built by the SDK encoder; nothing secret in it.
  */
-export function registerPqKeysRequest(k: SnapPqKeys) {
+export function registerPqKeysRequest(k: SnapPqKeys, chain: ChainCfg = SEPOLIA) {
   const meta = hexToBytes(strip0x(k.metaAddress));
   if (meta.length !== PQ_META_BYTES) throw new Error('scheme 3 meta-address must be 1250 bytes');
   return {
     schemeId: PQ_SCHEME_ID,
-    chainId: SEPOLIA.hex,
-    chain: SEPOLIA.name,
+    chainId: chain.hex,
+    chain: chain.name,
     registry: REGISTRY,
     metaAddress: k.metaUri,
     commitment: k.commitment,

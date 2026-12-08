@@ -9,8 +9,11 @@ import {
   decodeAddressWord,
   decodeBytesReturn,
   decodeScheme1,
+  choosePayScheme,
   decodeScheme3Full,
+  hybridRegistrationPlan,
   metaOfCall,
+  own3Status,
   namehash,
   ownStatus,
   parseLookupQuery,
@@ -18,8 +21,8 @@ import {
   registryChainByKey,
 } from './registry';
 import { keysFromSeed } from './testkit';
-import { pqKeysFromMaster } from './pq';
-import { SEPOLIA } from './chains';
+import { pqKeysFromMaster, registerPqKeysRequest } from './pq';
+import { CHAINS, SEPOLIA } from './chains';
 
 const A = keysFromSeed(`0x${'11'.repeat(32)}`);
 const B = keysFromSeed(`0x${'22'.repeat(32)}`);
@@ -112,5 +115,47 @@ describe('ENS and input', () => {
     expect(() => parseLookupQuery('vitalik')).toThrow(/plain ens names/iu);
     expect(() => parseLookupQuery('vit\u00e4lik.eth')).toThrow(/plain ens names/iu);
     expect(() => parseLookupQuery('a..eth')).toThrow();
+  });
+});
+
+describe('hybrid by default (0.8.0)', () => {
+  const ok1 = { status: 'ok' as const, meta: A.meta, uri: `st:eth:${A.meta}` };
+  const ok3 = { status: 'ok' as const, uri: PQ.metaUri };
+
+  it('choosePayScheme: scheme 3 first, scheme 1 with the reason, nothing otherwise', () => {
+    expect(choosePayScheme({ scheme1: ok1, scheme3: ok3 })).toMatchObject({ schemeId: 3, fellBack: false, note: null });
+    expect(choosePayScheme({ scheme1: ok1, scheme3: { status: 'none' } })).toMatchObject({ schemeId: 1, fellBack: true, note: 'classical-only discovery privacy', reason: 'no scheme 3 address is registered' });
+    expect(choosePayScheme({ scheme1: ok1, scheme3: { status: 'invalid' } })).toMatchObject({ schemeId: 1, reason: 'the scheme 3 entry in the registry is invalid' });
+    expect(choosePayScheme({ scheme1: { status: 'invalid', bytes: 5 }, scheme3: { status: 'none' } }).schemeId).toBeNull();
+    expect(choosePayScheme({ scheme1: { status: 'none' }, scheme3: { status: 'invalid' } }).schemeId).toBeNull();
+    expect(choosePayScheme({ scheme1: { status: 'none' }, scheme3: ok3 }).schemeId).toBe(3);
+  });
+
+  it('own3Status compares the registered scheme 3 address with the session address, case-insensitively', () => {
+    expect(own3Status(ok3, PQ.metaUri.toUpperCase().replace('ST:ETH:0X', 'st:eth:0x'))).toBe('registered');
+    expect(own3Status(ok3, 'st:eth:0x00')).toBe('different');
+    expect(own3Status({ status: 'none' }, PQ.metaUri)).toBe('none');
+    expect(own3Status({ status: 'invalid' }, PQ.metaUri)).toBe('invalid');
+  });
+
+  it('hybridRegistrationPlan: only what is missing, scheme 1 first, calldata equal to the SDK encoders', () => {
+    const both = hybridRegistrationPlan({ chain: SEPOLIA, meta: A.meta, pq: PQ, scheme1: 'none', scheme3: 'none' });
+    expect(both.map((x) => x.schemeId)).toEqual([1, 3]);
+    expect(both[0]!.data).toBe(sdkRegister(A.meta, 1));
+    expect(both[0]!.to).toBe(REGISTRY);
+    expect(both[1]!.data).toBe(registerPqKeysRequest(PQ).tx.data);
+    expect(both[1]!.bytes).toBe(1250);
+    expect(hybridRegistrationPlan({ chain: SEPOLIA, meta: A.meta, pq: PQ, scheme1: 'registered', scheme3: 'none' }).map((x) => x.schemeId)).toEqual([3]);
+    expect(hybridRegistrationPlan({ chain: SEPOLIA, meta: A.meta, pq: PQ, scheme1: 'registered', scheme3: 'different' }).map((x) => x.schemeId)).toEqual([3]);
+    expect(hybridRegistrationPlan({ chain: SEPOLIA, meta: A.meta, pq: PQ, scheme1: 'registered', scheme3: 'registered' })).toEqual([]);
+    expect(hybridRegistrationPlan({ chain: SEPOLIA, meta: A.meta, pq: PQ, scheme1: 'legacy', scheme3: 'registered' }).map((x) => x.schemeId)).toEqual([1]);
+    // scheme 3 unknown (node did not answer): no scheme 3 step is invented
+    expect(hybridRegistrationPlan({ chain: SEPOLIA, meta: A.meta, pq: PQ, scheme1: 'registered' })).toEqual([]);
+  });
+
+  it('registerPqKeysRequest follows the chain, Sepolia by default', () => {
+    expect(registerPqKeysRequest(PQ).chainId).toBe(SEPOLIA.hex);
+    expect(registerPqKeysRequest(PQ, CHAINS[0]!).chainId).toBe(CHAINS[0]!.hex);
+    expect(registerPqKeysRequest(PQ, CHAINS[0]!).tx.data).toBe(registerPqKeysRequest(PQ).tx.data);
   });
 });

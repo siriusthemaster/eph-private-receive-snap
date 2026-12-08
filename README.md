@@ -19,6 +19,13 @@ npm: [`eph-private-receive-snap`](https://www.npmjs.com/package/eph-private-rece
 - **Look up** (home page): any 0x address or ENS name, on any of the five networks. Shows the scheme 1 address with a pay link, a full scheme 3 address if one is registered, and on Sepolia the ERC-8441 scheme 3 commitment. Commitment bytes are shown only after keccak256 and the SDK checks pass.
 - Scheme 3 uses the ERC-8441 commitment (`commitKeys`, about 160k gas) instead of writing all 1250 bytes into the registry (about 4.56M gas). Preview on Sepolia only.
 
+## Hybrid by default (0.8.0)
+- **One Scan, both schemes.** The main Scan button reads scheme 3 and scheme 1 announcements on each network with the same one-time keys. "Scan scheme 3 only (advanced)" stays for debugging.
+- **Register both schemes.** For the network you pick, the home page shows two `registerKeys` calls for the ERC-6538 registry: scheme 1 (66 bytes) and scheme 3 (the full 1250-byte address, about 4.6 million gas). Send them from your account; the snap never sends anything. ERC-8441 is a draft, so registering scheme 3 on Ethereum is your call.
+- **Existing users.** "Check my registration" reads both schemes. If only scheme 1 is registered, it shows the one remaining call to finish the hybrid registration; if both match your keys, it says hybrid is complete on that network.
+- **Paying someone.** Look up shows "Pay to: the scheme 3 address (default, hybrid discovery)" when the recipient has a valid scheme 3 key, and falls back to scheme 1 with the reason otherwise. Scheme 1 keeps the note "classical-only discovery privacy".
+- Scheme 3 protects discovery. Spending from a one-time address still uses secp256k1 (ECDSA).
+
 ## Glamsterdam network fee (0.7.1)
 
 After Ethereum's Glamsterdam upgrade, the first ETH payment or withdraw to a never-used address costs about 204,600 gas (today it is 21,000). A first USDC transfer to a new holder is about 2.4 times today's cost. Later transfers to the same address stay at today's cost. This is a network change, not a product fee.

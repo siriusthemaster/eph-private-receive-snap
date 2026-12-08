@@ -3,6 +3,20 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.8.0]
+
+Hybrid by default: scheme 3 first, scheme 1 as the fallback. Permissions are unchanged. The snap still never sends a transaction.
+
+### Changed
+- The main Scan button covers scheme 3 and scheme 1 on each network in one pass. The scheme 3 only scan moved to "Scan scheme 3 only (advanced)".
+- Register shows both schemes for the chosen network ("Register both schemes"): `registerKeys(1, ...)` and `registerKeys(3, ...)` with the full 1250-byte scheme 3 address (about 4.6 million gas), on every registry network, with the note that ERC-8441 is a draft.
+- Check my registration reads the full scheme 3 entry on every network and shows what is left to finish the hybrid registration, or that hybrid is complete.
+- Look up says which scheme to pay: the scheme 3 address when the recipient has a valid scheme 3 key, otherwise scheme 1 with the reason, or do not pay yet.
+- `registerPqKeysRequest` follows the chosen network instead of Sepolia only.
+
+### Added
+- `choosePayScheme`, `own3Status` and `hybridRegistrationPlan` in `src/registry.ts`, with tests (`src/hybrid-default.test.tsx`, `registry.test.ts`).
+
 ## [0.7.1]
 
 Glamsterdam gas on Ethereum: estimate instead of a flat 21,000, plus a network-fee warning. Permissions are unchanged.

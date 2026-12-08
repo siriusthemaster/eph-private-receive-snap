@@ -381,7 +381,7 @@ describe('0.7.0: open permissions only, no dapp API', () => {
     const perms = Object.keys(manifest.initialPermissions);
     expect(perms.filter((x) => !OPEN.includes(x))).toEqual([]);
     expect(perms).not.toContain('endowment:rpc');
-    expect(manifest.version).toBe('0.7.1');
+    expect(manifest.version).toBe('0.8.0');
   });
 
   it.each(['getMetaAddress', 'getPayLink', 'getRegisterKeysTx', 'lookupMetaAddress', 'scanPqPayments', 'withdrawPqPayment', 'exportKeys'])('a site cannot call %s', async (method) => {

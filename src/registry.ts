@@ -15,6 +15,8 @@ import { decodeStealthMetaAddressResult, encodeCommitmentOf, decodeCommitmentRes
 import { REGISTRY, checksumAddress, encodeMetaAddress, metaUri, parseMetaAddress } from './stealth';
 import { isAddress } from './withdraw';
 import { CHAINS, SEPOLIA } from './chains';
+import { CLASSICAL_ONLY_NOTE, registerPqKeysRequest } from './pq';
+import type { SnapPqKeys } from './pq';
 import type { ChainCfg } from './chains';
 
 export { REGISTRY };
@@ -161,3 +163,47 @@ export function ownStatus(entry: Scheme1Entry, ownMeta: string): 'registered' | 
   return entry.meta.toLowerCase() === `0x${strip0x(ownMeta)}`.toLowerCase() ? 'registered' : 'different';
 }
 
+
+/** Compare a registered scheme 3 entry with this user's own scheme 3 address (`st:eth:` URI, as the SDK writes it). */
+export function own3Status(entry: Scheme3Full, ownUri: string): 'registered' | 'different' | 'none' | 'invalid' {
+  if (entry.status === 'none') return 'none';
+  if (entry.status === 'invalid') return 'invalid';
+  return entry.uri.toLowerCase() === String(ownUri).toLowerCase() ? 'registered' : 'different';
+}
+
+/**
+ * What a payer should use for a receiver, hybrid first: scheme 3 when the registry holds a valid scheme 3 address, else scheme 1
+ * (with the classical-only note and the reason), else nothing. An invalid scheme 3 entry never blocks a scheme 1 payment and an
+ * invalid scheme 1 entry is never used.
+ */
+export type PayChoice =
+  | { schemeId: 3; uri: string; fellBack: false; note: null; reason: null }
+  | { schemeId: 1; uri: string; fellBack: true; note: string; reason: string }
+  | { schemeId: null; uri: null; fellBack: false; note: null; reason: string };
+export function choosePayScheme(r: { scheme1: Scheme1Entry; scheme3: Scheme3Full }): PayChoice {
+  if (r.scheme3.status === 'ok') return { schemeId: 3, uri: r.scheme3.uri, fellBack: false, note: null, reason: null };
+  if (r.scheme1.status === 'ok') {
+    const why = r.scheme3.status === 'invalid' ? 'the scheme 3 entry in the registry is invalid' : 'no scheme 3 address is registered';
+    return { schemeId: 1, uri: r.scheme1.uri, fellBack: true, note: CLASSICAL_ONLY_NOTE, reason: why };
+  }
+  return { schemeId: null, uri: null, fellBack: false, note: null, reason: 'nothing usable is registered under scheme 3 or scheme 1' };
+}
+
+export type RegStep = { schemeId: 1 | 3; why: string; to: string; value: '0x0'; data: string; bytes: number };
+/**
+ * The transactions still needed to be registered under both schemes on one network, scheme 1 first. A scheme that already
+ * matches (`registered`, or scheme 1 `legacy` is not accepted) is skipped; `different`, `none` and `invalid` get a step that
+ * writes this session's address. Empty when both match. Pure: the snap only shows the data, the user sends it.
+ */
+export function hybridRegistrationPlan(opts: { chain: ChainCfg; meta: string; pq: SnapPqKeys; scheme1: 'registered' | 'legacy' | 'different' | 'none' | 'invalid'; scheme3?: 'registered' | 'different' | 'none' | 'invalid' }): RegStep[] {
+  const steps: RegStep[] = [];
+  if (opts.scheme1 !== 'registered') {
+    const r = registerKeysRequest(opts.meta, opts.chain);
+    steps.push({ schemeId: 1, why: opts.scheme1 === 'none' ? 'scheme 1 is not registered' : 'scheme 1 holds another address', to: r.tx.to, value: '0x0', data: r.tx.data, bytes: 66 });
+  }
+  if (opts.scheme3 !== undefined && opts.scheme3 !== 'registered') {
+    const r = registerPqKeysRequest(opts.pq, opts.chain);
+    steps.push({ schemeId: 3, why: opts.scheme3 === 'none' ? 'scheme 3 is not registered' : 'scheme 3 holds another address', to: r.tx.to, value: '0x0', data: r.tx.data, bytes: r.bytes });
+  }
+  return steps;
+}

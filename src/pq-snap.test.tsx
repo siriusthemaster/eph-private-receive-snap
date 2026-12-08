@@ -97,7 +97,7 @@ describe('scheme 3 after setup (0.6.0: home page, no dapp API)', () => {
     await setupAndUnlock(snap);
     const chain = trackChain(snap);
     const body = text((await snap.onHomePage()).getInterface().content);
-    expect(body).toContain('register it on sepolia');
+    expect(body).toContain('register both schemes');
     expect(body).toContain(PQ.metaAddress.slice(2).toLowerCase());
     expect(chain.switches).toHaveLength(0);
     for (const x of secretsOf()) expect(body).not.toContain(x);
@@ -198,11 +198,17 @@ describe('scheme 3 on the home page', () => {
     expect(tx.gasLimit).toBe(210_000n);
   });
 
-  it('the scheme 1 scan is unchanged: four mainnet networks, no Sepolia', async () => {
-    const { home, chain } = await unlocked();
+  it('the main Scan covers both schemes (0.8.0): scheme 1 on the four mainnet networks, scheme 3 on those and Sepolia, Sepolia never with schemeId 1', async () => {
+    const { home, chain, calls } = await unlocked();
     await home.getInterface().clickElement('scan');
     expect(chain.switches.length).toBeGreaterThan(0);
-    expect(chain.switches).not.toContain('0xaa36a7');
+    expect(chain.switches).toContain('0xaa36a7');
+    const sep = calls.filter((c) => c.method === 'eth_getLogs' && c.chain === '0xaa36a7');
+    expect(sep.length).toBeGreaterThan(0);
+    expect(sep.every((c) => c.params[0].topics[1] === `0x${'0'.repeat(63)}3`)).toBe(true);
+    const main = calls.filter((c) => c.method === 'eth_getLogs' && c.chain !== '0xaa36a7');
+    expect(main.some((c) => c.params[0].topics[1] === `0x${'0'.repeat(63)}1`)).toBe(true);
+    expect(main.some((c) => c.params[0].topics[1] === `0x${'0'.repeat(63)}3`)).toBe(true);
   });
 });
 

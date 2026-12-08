@@ -103,7 +103,7 @@ describe('withdraw in the snap (simulation)', () => {
     expect(t).toContain('scheme 1: classical-only discovery privacy.');
     expect(t.indexOf('default receive address')).toBeLessThan(t.indexOf('scheme 1 receive address'));
     expect(t).toContain('not post-quantum spending');
-    expect(t).toContain('scan all networks (scheme 3)');
+    expect(t).toContain('scan scheme 3 only (advanced)');
   });
   it('EIP-7702 poisoning: a destination delegated to a known poisoning delegate gets the P1 warning; a plain one does not', async () => {
     const POISONED = '0x4444444444444444444444444444444444444444';

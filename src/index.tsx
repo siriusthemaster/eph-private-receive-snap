@@ -66,7 +66,7 @@ import {
 } from './withdraw';
 import type { Check } from './withdraw';
 import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, PQ_CHAINS, SEPOLIA, chainById, chainByKey, chainOf, isRangeError, isRateLimit, startBlock, txUrl } from './chains';
-import { CLASSICAL_ONLY_NOTE, PQ_SCHEME_ID, pqKeysFromMaster, registerPqKeysRequest, pqLogFilter, pqMasterFromSignatureAndPin, pqStealthPrivateKey, scanPq } from './pq';
+import { CLASSICAL_ONLY_NOTE, PQ_SCHEME_ID, pqKeysFromMaster, pqLogFilter, pqMasterFromSignatureAndPin, pqStealthPrivateKey, scanPq } from './pq';
 import { pqWithdrawLabel, type PqReceiveLabel } from './pqlabel';
 import type { RawLog, SnapPqKeys } from './pq';
 import type { ChainCfg } from './chains';
@@ -80,7 +80,10 @@ import {
   decodeCommitment,
   decodeScheme1,
   decodeScheme3Full,
+  choosePayScheme,
+  hybridRegistrationPlan,
   metaOfCall,
+  own3Status,
   ownStatus,
   parseLookupQuery,
   registerKeysRequest,
@@ -88,7 +91,7 @@ import {
   resolverCall,
 } from './registry';
 import type { LookupResult } from './registry';
-import { PQ_REGISTRY } from './pq';
+import { PQ_REGISTRY, registerPqKeysRequest } from './pq';
 import { classifyRecipientCode, POISONING_WARNING } from './poisoning';
 import { resolveCommittedMetaAddress, metaAddressToUri } from '@ephmoney/stealth-receive/pq';
 
@@ -166,7 +169,7 @@ type State = {
   decoyPool?: Record<string, string[]>;
   sigKeys?: SigKeys | { version: number } | null; unlockNote?: string | null; unlockTrace?: UnlockTrace | null; lastMeta?: string; lastBlock: number | null; scans?: Record<string, ChainScan>; found: Found[]; link?: string; linkChain?: string; scanChain?: string; destinations?: string[]; pending?: Pending | null; lookup?: LookupResult | null; lookupChain?: string; regCheck?: RegCheck | null; regChain?: string };
 /** Result of "Check my registration" (public data only). */
-type RegCheck = { chainId: number; chain: string; account: string; scheme1: 'registered' | 'legacy' | 'different' | 'none' | 'invalid'; commitment?: 'registered' | 'legacy' | 'different' | 'none'; at: number };
+type RegCheck = { chainId: number; chain: string; account: string; scheme1: 'registered' | 'legacy' | 'different' | 'none' | 'invalid'; scheme3?: 'registered' | 'different' | 'none' | 'invalid'; commitment?: 'registered' | 'legacy' | 'different' | 'none'; at: number };
 
 export class LockedError extends Error {
   constructor() {
@@ -610,6 +613,9 @@ async function checkOwnRegistration(chainKey: unknown): Promise<RegCheck> {
   let scheme1: RegCheck['scheme1'] = ownStatus(entry, sk.meta);
   if (scheme1 === 'different' && st.legacyMeta && ownStatus(entry, st.legacyMeta) === 'registered') scheme1 = 'legacy';
   const r: RegCheck = { chainId: c.id, chain: c.name, account, scheme1, at: Date.now() };
+  // 0.8.0: the full scheme 3 address is read on every network, so one check shows both schemes. A node that cannot answer leaves it unknown.
+  const e3 = await bestEffort(async () => decodeScheme3Full(await ethCall(metaOfCall(account, 3))), null);
+  if (e3) r.scheme3 = own3Status(e3, pqKeysFromMaster(sk.pqMaster).metaUri);
   if (c.id === SEPOLIA.id) {
     const mine = pqKeysFromMaster(sk.pqMaster).commitment.toLowerCase();
     const old = sk.legacy?.pqMaster ? pqKeysFromMaster(sk.legacy.pqMaster).commitment.toLowerCase() : null;
@@ -722,6 +728,7 @@ async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): 
   let span = Math.max(MIN_LOG_RANGE, Math.min(cur.span ?? c.logRange, c.logRange));
   let chunks = 0;
   let checked = 0;
+  let added = 0;
   let error: string | undefined;
   while (from <= head && chunks < MAX_CHUNKS_PER_SCAN) {
     const to = Math.min(head, from + span - 1);
@@ -742,6 +749,7 @@ async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): 
       if (i === 0) checked += r.checked;
       for (const m of r.found) {
         if (state.found.some((f) => sameFound(f, c.id, m.stealthAddress))) continue;
+        added += 1;
         state.found.push({ chainId: c.id, gen: set.gen, scheme: PQ_SCHEME_ID, stealthAddress: m.stealthAddress, ephemeralPublicKey: '', token: m.token, blockNumber: m.blockNumber, txHash: m.txHash, caller: m.caller, pqLog: m.pqLog });
       }
     }
@@ -750,17 +758,19 @@ async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): 
     chunks += 1;
     await setState(state);
   }
-  await refreshMany(state, c, state.found.filter((f) => chainOf(f).id === c.id));
+  // 0.8.0: the hybrid Scan runs scheme 1 first, which already refreshed the balances on this network. Read them again only when
+  // scheme 3 found something new, so one press does not double the balance reads (and the decoy reads).
+  if (added > 0) await refreshMany(state, c, state.found.filter((f) => chainOf(f).id === c.id));
   await setState(state);
   return { chain: `${c.name} (scheme 3)`, checked, upToBlock: cur.lastBlock, head, done: (cur.lastBlock ?? -1) >= head, error };
 }
 
-export async function scanPqAll() {
+export async function scanPqAll(chains: readonly ChainCfg[] = PQ_CHAINS) {
   const sess = await loadSession();
   if (!sess) throw new LockedError();
   const k = pqSets(sess.sk);
   const results: ChainScanResult[] = [];
-  for (const c of PQ_CHAINS) {
+  for (const c of chains) {
     try {
       results.push(await scanPqChain(k, c));
     } catch (e) {
@@ -769,6 +779,17 @@ export async function scanPqAll() {
   }
   const state = await getState();
   return { checked: results.reduce((n, r) => n + r.checked, 0), found: state.found.length, results, done: results.every((r) => r.done) };
+}
+
+/**
+ * 0.8.0: one scan for both schemes. Scheme 1 on the chosen network (or all four), then scheme 3 on the same network (or all five
+ * including Sepolia). Same cursors, paging and resume rules as before; only the button changed.
+ */
+export async function scanHybrid(only?: string) {
+  const one = only && only !== 'all' ? chainByKey(only) : undefined;
+  const r1 = await scan(only);
+  const r3 = await scanPqAll(one ? [one] : undefined);
+  return { checked: r1.checked + r3.checked, found: r3.found, results: [...r1.results, ...r3.results], done: r1.done && r3.done };
 }
 
 export function scanNote(r: Awaited<ReturnType<typeof scan>>) {
@@ -1142,9 +1163,8 @@ function pqUi(state: State) {
       <Copyable value={k.metaUri} />
       <Text>Commitment, keccak256 of the address (what commitKeys stores)</Text>
       <Copyable value={k.commitment} />
-      <Button name="pq-scan">Scan all networks (scheme 3)</Button>
-      <Text>{`Register it on ${SEPOLIA.name} (about 4.6 million gas, testnet): send this data to the registry ${REGISTRY} from the account senders will look up.`}</Text>
-      <Copyable value={registerPqKeysRequest(k).tx.data} />
+      <Text>Senders that know scheme 3 pay this address. Everyone else can still pay your scheme 1 address below. Register both in the registry section further down, so a payer who only knows your account finds them. The Scan button below looks for both schemes.</Text>
+      <Button name="pq-scan">Scan scheme 3 only (advanced)</Button>
     </Section>
   );
 }
@@ -1157,6 +1177,12 @@ const REG1_TEXT: Record<RegCheck['scheme1'], string> = {
   none: 'Not registered yet.',
   invalid: 'The registry holds bytes that are not a valid scheme 1 address. Register again to replace them.',
 };
+const REG3_FULL_TEXT: Record<NonNullable<RegCheck['scheme3']>, string> = {
+  registered: 'registered, matches your scheme 3 address. Payers that know scheme 3 use it.',
+  different: 'registered, but another scheme 3 address (other keys). Register again to replace it.',
+  none: 'not registered yet. Until you register it, payers who look you up fall back to scheme 1 (classical-only discovery privacy).',
+  invalid: 'the registry holds bytes that are not a valid scheme 3 address. Register again to replace them.',
+};
 const REG3_TEXT: Record<NonNullable<RegCheck['commitment']>, string> = {
   registered: 'Scheme 3 commitment: registered, matches your scheme 3 address.',
   legacy: 'Scheme 3 commitment: set for your old scheme 3 address. Commit again for the new one.',
@@ -1164,10 +1190,18 @@ const REG3_TEXT: Record<NonNullable<RegCheck['commitment']>, string> = {
   none: 'Scheme 3 commitment: not set.',
 };
 
+function payChoiceText(r: LookupResult): string {
+  const c = choosePayScheme(r);
+  if (c.schemeId === 3) return 'Pay to: the scheme 3 address (default, hybrid discovery).';
+  if (c.schemeId === 1) return `Pay to: the scheme 1 address, ${CLASSICAL_ONLY_NOTE} (${c.reason}).`;
+  return `Do not pay yet: ${c.reason}.`;
+}
+
 function lookupUi(r: LookupResult) {
   return (
     <Section>
       <Text>{`Result on ${r.chain}${r.ensName ? ` for ${r.ensName}` : ''}`}</Text>
+      <Text>{payChoiceText(r)}</Text>
       <Row label="Registrant">
         <Address address={r.address as `0x${string}`} />
       </Row>
@@ -1219,16 +1253,47 @@ function lookupUi(r: LookupResult) {
 function registerUi(meta: string, state: State) {
   const c = registryChainByKey(state.regChain ?? 'eth') ?? DEFAULT_CHAIN;
   const r = registerKeysRequest(meta, c);
+  const pqRequest = isSession(state.sigKeys) ? registerPqKeysRequest(pqKeysFromMaster(state.sigKeys.pqMaster), c) : null;
   return (
     <Box>
-      <Text>{`To register on ${c.name}: from the account you want senders to look up, call registerKeys on the registry. On a block explorer use Write contract, connect that account, then enter schemeId 1 and the address below. Or send the transaction data below to the registry from a wallet that lets you add data. You review the gas in your wallet. This snap never sends it.`}</Text>
+      <Text>{`To register on ${c.name}: from the account you want senders to look up, call registerKeys on the registry. On a block explorer use Write contract, connect that account, then enter the schemeId and the address below. Or send the transaction data below to the registry from a wallet that lets you add data. You review the gas in your wallet. This snap never sends it. Register both schemes: a payer then uses scheme 3 and falls back to scheme 1 only when it has to.`}</Text>
       <Row label="Registry">
         <Address address={REGISTRY as `0x${string}`} />
       </Row>
       <Text>stealthMetaAddress (schemeId 1)</Text>
       <Copyable value={r.metaAddress.replace(/^st:eth:/u, '')} />
-      <Text>Transaction data</Text>
+      <Text>Transaction data (schemeId 1)</Text>
       <Copyable value={r.tx.data} />
+      {pqRequest ? (
+        <Box>
+          <Text>{`Scheme 3 (schemeId 3, ${PQ_META_BYTES_TEXT}). ERC-8441 is a draft. About 4.6 million gas under Glamsterdam state pricing (measured on Sepolia), so check the fee in your wallet first. The first line is the address, the second the transaction data.`}</Text>
+          <Copyable value={pqRequest.metaAddress} />
+          <Copyable value={pqRequest.tx.data} />
+        </Box>
+      ) : null}
+    </Box>
+  );
+}
+
+/**
+ * 0.8.0 migration for existing users: the keys already exist (scheme 3 keys come from the same account and PIN), so the check
+ * only has to say what is missing on this network and show the exact data to send. Nothing is sent by the snap.
+ */
+function hybridPlanUi(meta: string, state: State, rc: RegCheck) {
+  if (!isSession(state.sigKeys)) return null;
+  const c = registryChainByKey(rc.chainId) ?? DEFAULT_CHAIN;
+  const steps = hybridRegistrationPlan({ chain: c, meta, pq: pqKeysFromMaster(state.sigKeys.pqMaster), scheme1: rc.scheme1, scheme3: rc.scheme3 });
+  if (rc.scheme3 === undefined) return <Text>Scheme 3 could not be read on this network. Try again in a minute.</Text>;
+  if (steps.length === 0) return <Text>{`Hybrid is complete on ${rc.chain}: scheme 3 first, scheme 1 as the fallback.`}</Text>;
+  return (
+    <Box>
+      <Text>{`To finish the hybrid registration on ${rc.chain}, send ${steps.length === 1 ? 'this transaction' : 'these transactions in order'} to the registry ${REGISTRY} from ${rc.account}. The snap never sends them.`}</Text>
+      {steps.map((st) => (
+        <Box>
+          <Text>{`Scheme ${st.schemeId}: ${st.why}. Transaction data (${st.bytes} bytes registered):`}</Text>
+          <Copyable value={st.data} />
+        </Box>
+      ))}
     </Box>
   );
 }
@@ -1251,7 +1316,9 @@ function registryUi(meta: string, state: State, lookupNote?: string) {
         <Button type="submit" name="reg-check">Check my registration</Button>
       </Form>
       {rc ? <Text>{`${rc.chain}: ${REG1_TEXT[rc.scheme1]}`}</Text> : null}
+      {rc?.scheme3 ? <Text>{`Scheme 3 address: ${REG3_FULL_TEXT[rc.scheme3]}`}</Text> : null}
       {rc?.commitment ? <Text>{REG3_TEXT[rc.commitment]}</Text> : null}
+      {rc ? hybridPlanUi(meta, state, rc) : null}
       <Divider />
       <Text>Look up anyone</Text>
       <Form name="lookup-form">
@@ -1365,6 +1432,7 @@ function homeUi(meta: string, state: State, note?: string, regNote?: string) {
       ) : null}
       <Divider />
       <Button name="scan">Scan all networks</Button>
+      <Text>Scans scheme 3 and scheme 1 on each network, with the same one-time keys.</Text>
       <Form name="scan-form">
         <Field label="Or scan one network">
           <Dropdown name="scanChain" value={state.scanChain ?? 'eth'}>
@@ -1559,7 +1627,7 @@ export const onUserInput: OnUserInputHandler = async ({ id, event, context }) =>
         st.scanChain = only; // keep the dropdown on this network after the screen refreshes
         await setState(st);
       }
-      const r = await scan(only);
+      const r = await scanHybrid(only);
       note = scanNote(r);
     } catch (e) {
       note = `Scan failed: ${(e as Error).message}`;
