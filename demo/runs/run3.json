@@ -1,0 +1,103 @@
+{
+  "run": "run3",
+  "chainId": 11155111,
+  "startedAt": "2026-12-05T17:32:39.973Z",
+  "funder": "0xaB3CccB8708A2b6360BAE6106619545d06f7c32A",
+  "recipient": "0xf66E8C156a40214c7Cf96953C6Ded98Df4603C03",
+  "destination": "0x66B49A0a0bAfE197165460ffb8bE04A31285d954",
+  "amountWei": "1000000000000000",
+  "steps": {
+    "1-register": {
+      "hash": "0x9937736f890346803d387ad9a628891c2b13cc2c9020fb8955803924e3ace3af",
+      "link": "https://sepolia.etherscan.io/tx/0x9937736f890346803d387ad9a628891c2b13cc2c9020fb8955803924e3ace3af",
+      "block": 12277249,
+      "gasUsed": 4563569,
+      "calldataBytes": 1380,
+      "from": "0xf66e8c156a40214c7cf96953c6ded98df4603c03",
+      "to": "0x6538e6bf4b0ebd30a8ea093027ac2422ce5d6538",
+      "valueWei": "0"
+    },
+    "2a-pay": {
+      "hash": "0x9d64f487cd9d4502e72357c510c67ddc96e5b116fe1752a44ade897936999298",
+      "link": "https://sepolia.etherscan.io/tx/0x9d64f487cd9d4502e72357c510c67ddc96e5b116fe1752a44ade897936999298",
+      "block": 12277250,
+      "gasUsed": 204600,
+      "calldataBytes": 0,
+      "from": "0xab3cccb8708a2b6360bae6106619545d06f7c32a",
+      "to": "0x8f4cd181987088df22faf30ae40dd984d9014c2e",
+      "valueWei": "1000000000000000"
+    },
+    "2b-announce": {
+      "hash": "0x118ec2c3a2d3af171b8800f9f3a163edd1800fb202d1ccea2210500c608a3c7a",
+      "link": "https://sepolia.etherscan.io/tx/0x118ec2c3a2d3af171b8800f9f3a163edd1800fb202d1ccea2210500c608a3c7a",
+      "block": 12277251,
+      "gasUsed": 105368,
+      "calldataBytes": 1412,
+      "from": "0xab3cccb8708a2b6360bae6106619545d06f7c32a",
+      "to": "0x55649e01b5df198d18d95b5cc5051630cfd45564",
+      "valueWei": "0"
+    },
+    "3-scan": {
+      "fromBlock": 12277247,
+      "toBlock": 12277251,
+      "schemeId3Announcements": 1,
+      "found": 1
+    },
+    "4-spend": {
+      "hash": "0x7539223005d5124a203363d211ec5ab09a47792e10a19456ee00aaf1853d4d72",
+      "link": "https://sepolia.etherscan.io/tx/0x7539223005d5124a203363d211ec5ab09a47792e10a19456ee00aaf1853d4d72",
+      "block": 12277252,
+      "gasUsed": 204600,
+      "calldataBytes": 0,
+      "from": "0x8f4cd181987088df22faf30ae40dd984d9014c2e",
+      "to": "0x66b49a0a0bafe197165460ffb8be04a31285d954",
+      "valueWei": "999560842506206",
+      "leftOnOneTimeAddressWei": "5910037394"
+    }
+  },
+  "cleanup": {
+    "setup-fund-recipient": {
+      "hash": "0xbd4ea3c42fbbfb3532b32cdf4007d6fd566d2fe2e1b68ff815d0bfa49f75d3a5",
+      "link": "https://sepolia.etherscan.io/tx/0xbd4ea3c42fbbfb3532b32cdf4007d6fd566d2fe2e1b68ff815d0bfa49f75d3a5",
+      "block": 12277248,
+      "gasUsed": 204600,
+      "calldataBytes": 0,
+      "from": "0xab3cccb8708a2b6360bae6106619545d06f7c32a",
+      "to": "0xf66e8c156a40214c7cf96953c6ded98df4603c03",
+      "valueWei": "500000000000000"
+    },
+    "return-destination": {
+      "hash": "0x049d540deb64572c962ab6b793971ec71cd9f27dda25260904919ff987315512",
+      "link": "https://sepolia.etherscan.io/tx/0x049d540deb64572c962ab6b793971ec71cd9f27dda25260904919ff987315512",
+      "block": 12277253,
+      "gasUsed": 21000,
+      "calldataBytes": 0,
+      "from": "0x66b49a0a0bafe197165460ffb8be04a31285d954",
+      "to": "0xab3cccb8708a2b6360bae6106619545d06f7c32a",
+      "valueWei": "999516529272206"
+    },
+    "return-recipient": {
+      "hash": "0x6b873df663bdfd838a9d376773c99df50ce52f94b466195f1213cef9b8632de4",
+      "link": "https://sepolia.etherscan.io/tx/0x6b873df663bdfd838a9d376773c99df50ce52f94b466195f1213cef9b8632de4",
+      "block": 12277254,
+      "gasUsed": 21000,
+      "calldataBytes": 0,
+      "from": "0xf66e8c156a40214c7cf96953c6ded98df4603c03",
+      "to": "0xab3cccb8708a2b6360bae6106619545d06f7c32a",
+      "valueWei": "490566322914984"
+    }
+  },
+  "sizes": {
+    "keyDerivationMs": 1308,
+    "ephemeralPubKeyBytes": 1121,
+    "metadataBytes": 57,
+    "announceCalldataBytes": 1412
+  },
+  "startBlock": 12277247,
+  "metaUri": "st:eth:0x02eed1593b1042e8fe2a3...",
+  "commitment": "0x2b7fef51e3f9d49736a9fc8d5b1b67ddda60de974f1ce1d0aa069024afa4ae33",
+  "registerBlock": 12277249,
+  "stealthAddress": "0x8F4CD181987088Df22Faf30AE40dd984D9014c2e",
+  "announceBlock": 12277251,
+  "endedAt": "2026-12-05T17:34:28.412Z"
+}

@@ -3,14 +3,30 @@
     "target": "ES2020",
     "module": "CommonJS",
     "moduleResolution": "node",
-    "lib": ["ES2020", "DOM"],
+    "lib": [
+      "ES2020",
+      "DOM"
+    ],
     "strict": true,
     "esModuleInterop": true,
     "skipLibCheck": true,
     "resolveJsonModule": true,
     "jsx": "react-jsx",
     "jsxImportSource": "@metamask/snaps-sdk",
-    "types": ["jest", "react"]
+    "types": [
+      "jest",
+      "react"
+    ],
+    "baseUrl": ".",
+    "paths": {
+      "@ephmoney/stealth-receive/pq": [
+        "node_modules/@ephmoney/stealth-receive/dist/pq/index.d.ts"
+      ]
+    }
   },
-  "include": ["src/**/*.ts", "src/**/*.tsx", "snap.config.ts"]
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "snap.config.ts"
+  ]
 }

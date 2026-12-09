@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>ERC-8441 scheme 3 stealth payment demo (Sepolia)</title>
+<style>
+body { font: 15px/1.5 system-ui, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; color: #111; }
+section { border: 1px solid #ddd; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+button { font: inherit; padding: .4rem .9rem; margin: .2rem 0; }
+input { font: inherit; width: 100%; box-sizing: border-box; padding: .3rem; }
+pre { background: #f6f6f6; padding: .6rem; overflow-x: auto; white-space: pre-wrap; word-break: break-all; font-size: 13px; }
+</style>
+</head>
+<body>
+<h1>Post-quantum stealth payment, end to end</h1>
+<p>ERC-8441 scheme 3 (ML-KEM-768 + secp256k1) on Sepolia with the Receive Privately snap 0.6.0-pq in MetaMask Flask.
+ERC-6538 registry <code>0x6538E6bf4B0eBd30A8Ea093027Ac2422ce5d6538</code>, ERC-5564 Announcer <code>0x55649E01B5Df198D18D95b5cc5051630cfD45564</code>. Testnet only.</p>
+
+<section>
+<h2>0. Connect</h2>
+<button id="connect">Connect MetaMask Flask and install the local snap</button>
+</section>
+
+<section>
+<h2>1. Recipient: register the scheme 3 address</h2>
+<p>The snap unlocks (one signature, your PIN), prepares <code>registerKeys(3, 1250 bytes)</code>, and MetaMask sends it from your account. About 4.6M gas on Sepolia.</p>
+<button id="register">Register</button>
+</section>
+
+<section>
+<h2>2. Sender: look up and pay</h2>
+<p>Switch MetaMask to the paying account first (any funded Sepolia account). The page reads the registry, validates the bytes, pays a fresh one-time address and announces it.</p>
+<label>Recipient address <input id="recipient" placeholder="0x..."></label>
+<label>Amount (ETH) <input id="amount" value="0.001"></label>
+<button id="pay">Look up, pay and announce</button>
+</section>
+
+<section>
+<h2>3. Recipient: scan</h2>
+<p>Switch back to the recipient account. The snap scans scheme 3 announcements with the tracking key only.</p>
+<button id="scan">Scan Sepolia</button>
+</section>
+
+<section>
+<h2>4. Recipient: spend</h2>
+<p>The snap derives the one-time key inside MetaMask, checks it, signs an exact sweep and sends it. The key never reaches this page.</p>
+<label>One-time address <input id="stealth" placeholder="filled by the scan"></label>
+<label>Send to <input id="to" placeholder="0x... (not the paying wallet)"></label>
+<button id="spend">Withdraw</button>
+</section>
+
+<h2>Log</h2>
+<pre id="log"></pre>
+
+<script src="page.bundle.js"></script>
+<script>
+// default snap server port 8180 (8080 is often taken); override with ?snap=local:http://localhost:PORT
+const SNAP = new URLSearchParams(location.search).get('snap') || 'local:http://localhost:8180';
+const SEPOLIA = '0xaa36a7';
+const EXPLORER = 'https://sepolia.etherscan.io/tx/';
+const $ = (id) => document.getElementById(id);
+const say = (...a) => { $('log').textContent += a.map((x) => (typeof x === 'string' ? x : JSON.stringify(x, null, 2))).join(' ') + '\n'; };
+const eth = window.ethereum;
+const invoke = (method, params) => eth.request({ method: 'wallet_invokeSnap', params: { snapId: SNAP, request: { method, params } } });
+async function account() { const [a] = await eth.request({ method: 'eth_requestAccounts' }); return a; }
+async function sepolia() { await eth.request({ method: 'wallet_switchEthereumChain', params: [{ chainId: SEPOLIA }] }); }
+async function waitTx(hash) {
+  for (let i = 0; i < 120; i++) {
+    const r = await eth.request({ method: 'eth_getTransactionReceipt', params: [hash] });
+    if (r) { say(`  mined in block ${parseInt(r.blockNumber, 16)}, status ${r.status}, gas ${parseInt(r.gasUsed, 16)}`); return r; }
+    await new Promise((s) => setTimeout(s, 3000));
+  }
+  throw new Error('not mined after 6 minutes');
+}
+const run = (fn) => async () => { try { await fn(); } catch (e) { say('ERROR', e.message || e); } };
+
+$('connect').onclick = run(async () => {
+  await eth.request({ method: 'wallet_requestSnaps', params: { [SNAP]: {} } });
+  await sepolia();
+  say('connected', await account());
+});
+$('register').onclick = run(async () => {
+  await sepolia();
+  const from = await account();
+  const r = await invoke('getRegisterKeysTx', { schemeId: 3, chain: 'sepolia' });
+  say(`1. registerKeys(3, ${r.bytes} bytes) from ${from}, commitment ${r.commitment}`);
+  const hash = await eth.request({ method: 'eth_sendTransaction', params: [{ from, to: r.tx.to, data: r.tx.data, value: '0x0' }] });
+  say(`  tx ${EXPLORER}${hash}`);
+  await waitTx(hash);
+  $('recipient').value = from;
+});
+$('pay').onclick = run(async () => {
+  await sepolia();
+  const from = await account();
+  const who = $('recipient').value.trim();
+  const { metaAddress, commitment } = await PQDEMO.lookup(eth, who);
+  say(`2. looked up ${who}: ${(metaAddress.length - 2) / 2} bytes, valid, commitment ${commitment}`);
+  const wei = BigInt(Math.round(Number($('amount').value) * 1e9)) * 10n ** 9n;
+  const p = PQDEMO.prepare(metaAddress, wei);
+  say(`  one-time address ${p.stealthAddress}, announce calldata ${(p.announceTx.data.length - 2) / 2} bytes`);
+  const h1 = await eth.request({ method: 'eth_sendTransaction', params: [{ from, to: p.sendTx.to, value: `0x${wei.toString(16)}` }] });
+  say(`  pay ${EXPLORER}${h1}`);
+  await waitTx(h1);
+  const h2 = await eth.request({ method: 'eth_sendTransaction', params: [{ from, to: p.announceTx.to, data: p.announceTx.data, value: '0x0' }] });
+  say(`  announce ${EXPLORER}${h2}`);
+  await waitTx(h2);
+});
+$('scan').onclick = run(async () => {
+  const r = await invoke('scanPqPayments');
+  say('3. scan', r.results);
+  for (const p of r.payments) say(`  found ${p.stealthAddress}, balance ${p.balanceWei} wei, announced in ${EXPLORER}${p.announceTx}`);
+  const open = r.payments.find((p) => BigInt(p.balanceWei || '0') > 0n);
+  if (open) $('stealth').value = open.stealthAddress;
+});
+$('spend').onclick = run(async () => {
+  const r = await invoke('withdrawPqPayment', { stealthAddress: $('stealth').value.trim(), to: $('to').value.trim() });
+  say(`4. withdraw ${r.valueWei} wei from ${r.from} to ${r.to}, ${r.sent ? 'sent' : 'signed only (Manual broadcast is on)'}: ${r.explorer}`);
+  if (r.sent) await waitTx(r.hash);
+  else say('  signed transaction', r.raw);
+});
+</script>
+</body>
+</html>

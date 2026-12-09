@@ -2,7 +2,7 @@ import js from '@eslint/js';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist/**', 'node_modules/**', 'coverage/**'] },
+  { ignores: ['dist/**', 'node_modules/**', 'coverage/**', 'demo/page.bundle.js'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -15,5 +15,5 @@ export default tseslint.config(
       'no-constant-condition': ['error', { checkLoops: false }],
     },
   },
-  { files: ['scripts/**', 'test-node/**'], rules: { 'no-console': 'off' } },
+  { files: ['scripts/**', 'test-node/**', 'demo/**'], languageOptions: { globals: { fetch: 'readonly', setTimeout: 'readonly', URL: 'readonly' } }, rules: { 'no-console': 'off' } },
 );

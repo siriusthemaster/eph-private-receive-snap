@@ -1,14 +1,18 @@
 import { describe, expect, it } from '@jest/globals';
 import { installSnap } from '@metamask/snaps-jest';
+import { readFileSync } from 'fs';
+import { resolve } from 'path';
 import { bytesToHex } from '@noble/hashes/utils';
 
-import { keysFromSignatureAndPin, keysMessage } from './sigkeys';
+import { keysFromSignatureAndPin, keysMessage, keysV3FromSignatureAndPin } from './sigkeys';
 import { ANNOUNCEMENT_TOPIC, encodeAnnouncementData, generateStealthAddress } from './stealth';
-import { TEST_PIN, TEST_PRIV, addressOf, answerPins, keysFromSeed, mockWallet, shareAndUnlock, signPersonal } from './testkit';
+import { TEST_PIN, TEST_PRIV, addressOf, answerPins, enterPin, keysFromSeed, mockWallet, pinDialog, setupAndUnlock, signPersonal, trackChain, finishSetup, metaOf } from './testkit';
 
 const text = (x: unknown) => JSON.stringify(x);
 const gi = async (p: any): Promise<any> => p.getInterface();
-const expectedKeys = (pin = TEST_PIN, priv = TEST_PRIV) => keysFromSignatureAndPin(signPersonal(priv, keysMessage()), pin);
+// 0.5.0+: the address a user shares comes from key generation 3 (strong scrypt). Generation 2 stays as the old address.
+const expectedKeys = (pin = TEST_PIN, priv = TEST_PRIV) => keysV3FromSignatureAndPin(signPersonal(priv, keysMessage()), pin).keys;
+const legacyKeys = (pin = TEST_PIN, priv = TEST_PRIV) => keysFromSignatureAndPin(signPersonal(priv, keysMessage()), pin);
 
 function logFor(meta: string, block: number) {
   const s = generateStealthAddress(meta);
@@ -27,9 +31,11 @@ function logFor(meta: string, block: number) {
 }
 
 function mockChain(snap: any, logs: any[], balances: Record<string, string>) {
+  const chain = trackChain(snap); // 0.3: scan visits every network; these Ethereum logs exist only on chain 0x1
   snap.mockJsonRpc((req: any) => {
     if (req.method === 'eth_blockNumber') return '0x1408e80'; // 21008000
     if (req.method === 'eth_getLogs') {
+      if (chain.current !== '0x1') return [];
       const from = parseInt(req.params[0].fromBlock, 16);
       const to = parseInt(req.params[0].toBlock, 16);
       return logs.filter((l) => {
@@ -43,10 +49,10 @@ function mockChain(snap: any, logs: any[], balances: Record<string, string>) {
 }
 
 describe('unlock: keys from signature + PIN', () => {
-  it('shares the meta-address only after confirm + PIN, keys match an independent derivation', async () => {
+  it('shows the meta-address only after confirm + PIN, keys match an independent derivation', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    const meta = await shareAndUnlock(snap);
+    const meta = await setupAndUnlock(snap);
     expect(meta).toMatch(/^0x[0-9a-f]{132}$/u);
     expect(meta).toBe(expectedKeys().meta);
     expect(w.signed).toHaveLength(2); // determinism check: same message twice
@@ -59,7 +65,7 @@ describe('unlock: keys from signature + PIN', () => {
   it('the signed message is a fixed string and does not contain the PIN', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    await shareAndUnlock(snap);
+    await setupAndUnlock(snap);
     expect(w.signed).toEqual([keysMessage(), keysMessage()]);
     for (const m of w.signed) {
       expect(m).not.toContain(TEST_PIN);
@@ -70,86 +76,91 @@ describe('unlock: keys from signature + PIN', () => {
   it('second request reuses the unlocked keys (no PIN, no new signature)', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    const a = await shareAndUnlock(snap);
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const a = await setupAndUnlock(snap);
+    const p = snap.onInstall();
     await (await gi(p)).ok();
-    const res: any = await p;
-    expect(res.response.result.metaAddress).toBe(`st:eth:${a}`);
+    expect(metaOf(await finishSetup(p))).toBe(a);
     expect(w.signed).toHaveLength(2);
   });
 
   it('same account + PIN on a fresh install gives the same address (restore on a new device)', async () => {
     const a = await installSnap();
     mockWallet(a);
-    const first = await shareAndUnlock(a);
+    const first = await setupAndUnlock(a);
     const b = await installSnap(); // fresh install = empty state, like a new device
     const w = mockWallet(b);
     expect(text((await b.onHomePage()).getInterface().content)).toContain('Locked.');
-    expect(await shareAndUnlock(b)).toBe(first);
+    expect(await setupAndUnlock(b)).toBe(first);
     expect(w.signed).toHaveLength(2);
   });
 
-  it('declining the share dialog returns 4001 and asks for no signature', async () => {
+  it('declining the setup dialog asks for no signature and stays locked', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    const p = snap.request({ method: 'getPayLink', origin: 'https://example.com', params: { amount: '0.1' } });
+    const p = snap.onInstall();
     await (await gi(p)).cancel();
-    expect(await p).toRespondWithError(expect.objectContaining({ code: 4001 }));
+    await p;
     expect(w.signed).toHaveLength(0);
+    expect(text((await snap.onHomePage()).getInterface().content)).toContain('Locked.');
   });
 
-  it('cancelling the PIN prompt returns 4001 and signs nothing', async () => {
+  it('cancelling the PIN prompt shows Cancelled. and signs nothing', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await (await gi(p)).cancel();
-    expect(await p).toRespondWithError(expect.objectContaining({ code: 4001 }));
+    expect(await finishSetup(p)).toContain('Cancelled.');
     expect(w.signed).toHaveLength(0);
   });
 
   it('short PIN is refused with a warning, then a valid PIN works', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
-    await (await gi(p)).ok('123456789'); // 9 chars
-    const again = await gi(p);
+    const ui = await pinDialog(p);
+    await enterPin(ui, '123456789'); // 9 chars
+    const again = await pinDialog(p);
     expect(text(again.content)).toContain('at least 10 characters');
-    await again.ok(TEST_PIN);
-    await (await gi(p)).ok(TEST_PIN);
-    const res: any = await p;
-    expect(res.response.result.metaAddress).toBe(`st:eth:${expectedKeys().meta}`);
+    expect(w.signed).toHaveLength(0);
+    await enterPin(again, TEST_PIN);
+    expect(metaOf(await finishSetup(p))).toBe(expectedKeys().meta);
     expect(w.signed.every((m) => m === keysMessage())).toBe(true);
     expect(w.signed.every((m) => !m.includes(TEST_PIN))).toBe(true);
   });
 
-  it('mismatched repeat PIN asks again; three failures abort without signing', async () => {
+  it('mismatched repeat PIN stays in the dialog with a warning and signs nothing; cancel then shows Cancelled.', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
-    for (let i = 0; i < 3; i++) await answerPins(p, TEST_PIN, `${TEST_PIN}x`);
-    expect(await p).toRespondWithError(expect.objectContaining({ message: expect.stringContaining('did not match') }));
+    for (let i = 0; i < 3; i++) {
+      await answerPins(p, TEST_PIN, `${TEST_PIN}x`);
+      expect(text((await pinDialog(p)).content)).toContain('did not match');
+    }
+    expect(w.signed).toHaveLength(0);
+    await (await gi(p)).cancel();
+    expect(await finishSetup(p)).toContain('Cancelled.');
     expect(w.signed).toHaveLength(0);
   });
 
   it('PIN with a line break is refused (no message injection)', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
-    await (await gi(p)).ok('abcdefghij\nPIN: x');
+    await answerPins(p, 'abcdefghij\nPIN: x');
     expect(text((await gi(p)).content)).toContain('control characters');
   });
 
   it('a wallet that does not sign deterministically is refused and the snap stays locked', async () => {
     const snap = await installSnap();
     mockWallet(snap, { nonDeterministic: true });
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await answerPins(p);
-    expect(await p).toRespondWithError(expect.objectContaining({ message: expect.stringContaining('deterministic') }));
+    expect(await finishSetup(p)).toContain('deterministic');
     const home = await snap.onHomePage();
     expect(text(home.getInterface().content)).toContain('Locked.');
   });
@@ -157,41 +168,49 @@ describe('unlock: keys from signature + PIN', () => {
   it('smart-account style (non 65-byte) signatures are refused', async () => {
     const snap = await installSnap();
     mockWallet(snap, { sigOverride: `0x${'ab'.repeat(100)}` });
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await answerPins(p);
-    expect(await p).toRespondWithError(expect.objectContaining({ message: expect.stringContaining('65-byte') }));
+    expect(await finishSetup(p)).toContain('65-byte');
   });
 
   it('a signature from a different account than the shared one is refused', async () => {
     const snap = await installSnap();
     mockWallet(snap, { reportAccount: `0x${'12'.repeat(20)}` });
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await answerPins(p);
-    expect(await p).toRespondWithError(expect.objectContaining({ message: expect.stringContaining('not made by') }));
+    expect(await finishSetup(p)).toContain('not made by');
   });
 
   it('no shared account: clear error, no PIN asked', async () => {
     const snap = await installSnap();
     mockWallet(snap, { accounts: [] });
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
-    expect(await p).toRespondWithError(expect.objectContaining({ message: expect.stringContaining('No account') }));
+    expect(await finishSetup(p)).toContain('No account');
   });
 
-  it('the dapp response never contains a private key or the signature', async () => {
+  it('the setup alert, the home page and a pay link never contain a private key, the signature or the PIN', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    const p = snap.request({ method: 'getPayLink', origin: 'https://eph.money', params: { amount: '0.05', note: 'Invoice 12' } });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await answerPins(p);
-    const res: any = await p;
-    const body = text(res.response).toLowerCase();
+    const alert = (await finishSetup(p)).toLowerCase();
+    const home = await snap.onHomePage();
+    const ui = home.getInterface();
+    await ui.typeInField('amount', '0.05');
+    await ui.typeInField('note', 'Invoice 12');
+    await ui.clickElement('make-link');
+    const page = text(home.getInterface().content).toLowerCase();
     const k = expectedKeys();
     const sig = signPersonal(TEST_PRIV, keysMessage()).slice(2).toLowerCase();
-    for (const secret of [bytesToHex(k.pSpend), bytesToHex(k.pView), sig.slice(0, 64), sig.slice(64, 128), TEST_PIN.toLowerCase()]) expect(body).not.toContain(secret);
-    expect(res.response.result.link).toMatch(/^https:\/\/eph\.money\/r#m=st%3Aeth%3A0x[0-9a-f]{132}&a=0\.05&n=Invoice\+12$/u);
+    const old = legacyKeys();
+    for (const body of [alert, page]) {
+      for (const secret of [bytesToHex(k.pSpend), bytesToHex(k.pView), bytesToHex(old.pSpend), bytesToHex(old.pView), sig.slice(0, 64), sig.slice(64, 128), TEST_PIN.toLowerCase()]) expect(body).not.toContain(secret);
+    }
+    expect(page).toMatch(/https:\/\/eph\.money\/r#m=st%3aeth%3a0x[0-9a-f]{132}&amp;a=0\.05&amp;n=invoice\+12|https:\/\/eph\.money\/r#m=st%3aeth%3a0x[0-9a-f]{132}&a=0\.05&n=invoice\+12/u);
   });
 });
 
@@ -219,7 +238,7 @@ describe('home page', () => {
   it('after unlock: shows the account, finds our payment, skips a stranger, shows the balance', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    const meta = await shareAndUnlock(snap);
+    const meta = await setupAndUnlock(snap);
     const ours = logFor(meta, 21_000_100);
     const stranger = logFor(keysFromSeed(`0x${'44'.repeat(32)}`).meta, 21_000_200);
     mockChain(snap, [ours.log, stranger.log], { [ours.s.stealthAddress.toLowerCase()]: '0x38d7ea4c68000' });
@@ -240,7 +259,7 @@ describe('home page', () => {
   it('home page form makes a pay link', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    await shareAndUnlock(snap);
+    await setupAndUnlock(snap);
     const home = await snap.onHomePage();
     const ui = home.getInterface();
     await ui.typeInField('amount', '0.25');
@@ -248,27 +267,27 @@ describe('home page', () => {
     expect(text(home.getInterface().content)).toContain('a=0.25');
   });
 
-  it('Lock forgets the keys: home shows Locked, scan is refused, the next share asks for the PIN again', async () => {
+  it('Lock forgets the keys: home shows Locked, scan is refused, the next unlock asks for the PIN again', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    const meta = await shareAndUnlock(snap);
+    const meta = await setupAndUnlock(snap);
     const home = await snap.onHomePage();
     await home.getInterface().clickElement('lock');
     expect(text(home.getInterface().content)).toContain('Locked.');
     const again = await snap.onHomePage();
     expect(text(again.getInterface().content)).toContain('Locked.');
-    expect(await shareAndUnlock(snap)).toBe(meta);
+    expect(await setupAndUnlock(snap)).toBe(meta);
     expect(w.signed).toHaveLength(4);
   });
 
   it('unlocking with a different PIN warns about different keys; cancel keeps nothing, continue resets the list', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    const first = await shareAndUnlock(snap);
+    const first = await setupAndUnlock(snap);
     const home = await snap.onHomePage();
     await home.getInterface().clickElement('lock');
 
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await answerPins(p, 'another-pin-99');
     const warn = await gi(p);
@@ -276,15 +295,14 @@ describe('home page', () => {
     expect(text(warn.content)).not.toContain(TEST_PIN);
     expect(text(warn.content)).not.toContain('another-pin-99');
     await warn.cancel();
-    expect(await p).toRespondWithError(expect.objectContaining({ code: 4001 }));
+    expect(await finishSetup(p)).toContain('Cancelled.');
     expect(text((await snap.onHomePage()).getInterface().content)).toContain('Locked.');
 
-    const q = snap.request({ method: 'getMetaAddress', origin: 'https://eph.money' });
+    const q = snap.onInstall();
     await (await gi(q)).ok();
     await answerPins(q, 'another-pin-99');
     await (await gi(q)).ok();
-    const res: any = await q;
-    const second = String(res.response.result.metaAddress).replace('st:eth:', '');
+    const second = metaOf(await finishSetup(q));
     expect(second).not.toBe(first);
     expect(second).toBe(expectedKeys('another-pin-99').meta);
   });
@@ -301,10 +319,10 @@ describe('Unlock errors stay visible (v0.2.2 regression: popup closes, nothing s
     expect(t).toContain('No account');
   });
 
-  it('dapp-page unlock (wallet_invokeSnap) asks for the PIN-free message twice and leaves no PIN, no stale "did not finish" hint', async () => {
+  it('setup unlock asks for the PIN-free message twice and leaves no PIN, no stale "did not finish" hint', async () => {
     const snap = await installSnap();
     const w = mockWallet(snap);
-    expect(await shareAndUnlock(snap)).toBe(expectedKeys().meta);
+    expect(await setupAndUnlock(snap)).toBe(expectedKeys().meta);
     expect(w.signed).toEqual([keysMessage(), keysMessage()]);
     expect(w.signed.every((m) => !m.includes(TEST_PIN))).toBe(true);
     const t = text((await snap.onHomePage()).getInterface().content);
@@ -313,13 +331,13 @@ describe('Unlock errors stay visible (v0.2.2 regression: popup closes, nothing s
     expect(t).not.toContain('did not finish');
   });
 
-  it('dapp-page failure returns the error to the caller (visible in the console) and keeps it for the home page', async () => {
+  it('setup failure shows the error in the alert and keeps it for the home page', async () => {
     const snap = await installSnap();
     mockWallet(snap, { nonDeterministic: true });
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://example.com' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await answerPins(p);
-    expect(await p).toRespondWithError(expect.objectContaining({ message: expect.stringContaining('deterministic') }));
+    expect(await finishSetup(p)).toContain('deterministic');
     const t = text((await snap.onHomePage()).getInterface().content);
     expect(t).toContain('deterministically');
     expect(t).not.toContain(TEST_PIN);
@@ -328,10 +346,10 @@ describe('Unlock errors stay visible (v0.2.2 regression: popup closes, nothing s
   it('cancelling the PIN prompt is remembered as "Cancelled." and the home page offers Unlock again', async () => {
     const snap = await installSnap();
     mockWallet(snap);
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://example.com' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await (await gi(p)).cancel();
-    await p;
+    expect(await finishSetup(p)).toContain('Cancelled.');
     const t = text((await snap.onHomePage()).getInterface().content);
     expect(t).toContain('Cancelled.');
     expect(t).toContain('unlock');
@@ -345,21 +363,32 @@ describe('Unlock errors stay visible (v0.2.2 regression: popup closes, nothing s
       if (req.method === 'personal_sign') throw new Error('User rejected the request.');
       return undefined;
     });
-    const p = snap.request({ method: 'getMetaAddress', origin: 'https://example.com' });
+    const p = snap.onInstall();
     await (await gi(p)).ok();
     await answerPins(p);
-    await p;
+    expect(await finishSetup(p)).toContain('User rejected');
     const t = text((await snap.onHomePage()).getInterface().content);
     expect(t).toContain('User rejected');
     expect(t).not.toContain(TEST_PIN);
   });
 });
 
-describe('dapp API surface', () => {
-  it.each(['exportKeys', 'getKeys', 'getEntropy', 'signTransaction', 'withdraw', 'scan', 'lock', 'unlock', 'getState'])('rejects %s', async (method) => {
+describe('0.7.0: open permissions only, no dapp API', () => {
+  it('the manifest asks only for permissions MetaMask installs without an allowlist', () => {
+    // https://docs.metamask.com/snaps/how-to/get-allowlisted/ (open permissions, checked 6 Dec 2026)
+    const OPEN = ['endowment:cronjob', 'endowment:ethereum-provider', 'endowment:lifecycle-hooks', 'endowment:page-home', 'endowment:signature-insight', 'endowment:transaction-insight', 'snap_dialog', 'snap_getPreferences', 'snap_manageState', 'snap_notify'];
+    const manifest = JSON.parse(readFileSync(resolve(__dirname, '../snap.manifest.json'), 'utf8'));
+    const perms = Object.keys(manifest.initialPermissions);
+    expect(perms.filter((x) => !OPEN.includes(x))).toEqual([]);
+    expect(perms).not.toContain('endowment:rpc');
+    expect(manifest.version).toBe('0.8.0');
+  });
+
+  it.each(['getMetaAddress', 'getPayLink', 'getRegisterKeysTx', 'lookupMetaAddress', 'scanPqPayments', 'withdrawPqPayment', 'exportKeys'])('a site cannot call %s', async (method) => {
     const { request } = await installSnap();
-    const res = await request({ method });
-    expect(res).toRespondWithError(expect.objectContaining({ code: -32601 }));
+    const res: any = await request({ method, origin: 'https://example.com' });
+    expect(res.response.error).toBeDefined();
+    expect(text(res.response)).not.toContain('st:eth:');
   });
 });
 

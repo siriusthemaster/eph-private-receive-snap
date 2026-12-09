@@ -6,7 +6,9 @@
  * determinism check (sign twice, must match), and scrypt(PIN, domain || r || low-s) for keys.
  */
 import { secp256k1 } from '@noble/curves/secp256k1';
+import { hkdf } from '@noble/hashes/hkdf';
 import { scrypt } from '@noble/hashes/scrypt';
+import { sha256 } from '@noble/hashes/sha256';
 import { keccak_256 } from '@noble/hashes/sha3';
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 
@@ -16,12 +18,23 @@ import type { Keys } from './stealth';
 const N = secp256k1.CURVE.n;
 const strip0x = (h: string) => String(h).replace(/^0x/iu, '');
 
-/** Domain separator mixed into the KDF salt (and shown in the signed message). */
+/** Domain separator of the legacy (0.2.1 to 0.4.x) KDF. Keys of that generation are still derived to reach old payments. */
 export const KEYS_DOMAIN = 'eph-private-receive-snap/keys/v2';
 /** Chain id bound into the signed message. Fixed to Ethereum mainnet so switching networks does not change keys. */
 export const KEYS_CHAIN_ID = 1;
-/** Interactive scrypt parameters: PIN stretching if a signature is later copied out of a sign dialog or log. */
+/** Legacy scrypt parameters (0.2.1 to 0.4.x). Kept only to open keys created by those versions. */
 export const KEYS_SCRYPT = { N: 2 ** 14, r: 8, p: 1, dkLen: 64 } as const;
+
+/**
+ * Key generation 3 (0.5.0+). One stronger scrypt over (PIN, KEYS_V3_DOMAIN || canonical r||s) gives a 32-byte root; HKDF-SHA256
+ * with the same domain as salt splits it into the scheme 1 spend key, the scheme 1 view key and the ERC-8441 scheme 3 master.
+ * N = 2^18 is 16 times the work and 16 times the memory (256 MiB) of the legacy N = 2^14 per PIN guess. The signed message is
+ * unchanged, so one unlock opens both generations and no extra signature is needed for the migration.
+ */
+export const KEY_GEN = 3;
+export const KEYS_V3_DOMAIN = 'eph-private-receive-snap/keys/v3';
+export const KEYS_V3_SCRYPT = { N: 2 ** 18, r: 8, p: 1, dkLen: 32, maxmem: 2 ** 29 } as const;
+export const KEYS_V3_INFO = { spend: 'scheme1/spend', view: 'scheme1/view', pq: 'erc8441-scheme3/master' } as const;
 
 /**
  * The exact text the wallet shows. Deterministic, no user secret.
@@ -102,6 +115,33 @@ export function keysFromSignatureAndPin(signature: string, pin: string): Keys {
   return keysFromPrivateParts(pSpend, pView);
 }
 
+/** The 32-byte generation 3 root: scrypt(PIN, KEYS_V3_DOMAIN || canonical r||s), N = 2^18, r = 8, p = 1. */
+export function rootV3FromSignatureAndPin(signature: string, pin: string): Uint8Array {
+  const problem = pinProblem(pin);
+  if (problem) throw new Error(problem);
+  return scrypt(utf8ToBytes(pin), concatBytes(utf8ToBytes(KEYS_V3_DOMAIN), canonicalRs(signature)), KEYS_V3_SCRYPT);
+}
+
+const v3Expand = (root: Uint8Array, info: string) => hkdf(sha256, root, utf8ToBytes(KEYS_V3_DOMAIN), utf8ToBytes(info), 32);
+
+/** Generation 3 key set from its root: scheme 1 keys plus the 32-byte ERC-8441 scheme 3 keygen master. */
+export function keysV3FromRoot(root: Uint8Array): { keys: Keys; pqMaster: Uint8Array } {
+  if (root.length !== 32) throw new Error('key root must be 32 bytes');
+  const pSpend = fitKey(v3Expand(root, KEYS_V3_INFO.spend), `${KEYS_V3_DOMAIN}/spend`);
+  const pView = fitKey(v3Expand(root, KEYS_V3_INFO.view), `${KEYS_V3_DOMAIN}/view`);
+  return { keys: keysFromPrivateParts(pSpend, pView), pqMaster: v3Expand(root, KEYS_V3_INFO.pq) };
+}
+
+/** Generation 3 keys straight from a signature and PIN (one slow scrypt). */
+export function keysV3FromSignatureAndPin(signature: string, pin: string): { keys: Keys; pqMaster: Uint8Array } {
+  const root = rootV3FromSignatureAndPin(signature, pin);
+  try {
+    return keysV3FromRoot(root);
+  } finally {
+    root.fill(0);
+  }
+}
+
 export const MIN_PIN = 10;
 export const MAX_PIN = 64;
 
@@ -117,11 +157,43 @@ export function pinProblem(pin: unknown): string | null {
   return null;
 }
 
+const SEQUENCES = ['0123456789', '9876543210', 'abcdefghijklmnopqrstuvwxyz', 'zyxwvutsrqponmlkjihgfedcba', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm', 'poiuytrewq', 'lkjhgfdsa', 'mnbvcxz', '1qaz2wsx3edc', 'qazwsxedc'];
+const COMMON = ['password', 'passw0rd', 'iloveyou', 'letmein', 'welcome', 'monkey', 'dragon', 'football', 'baseball', 'master', 'shadow', 'sunshine', 'princess', 'trustno1', 'superman', 'batman', 'starwars', 'whatever', 'qwerty', 'admin', 'secret', 'ethereum', 'bitcoin', 'metamask', 'crypto', 'wallet', 'changeme'];
+
+/**
+ * A PIN that passes pinProblem but is easy to guess from a copied signature. Returns a reason, or null. Used for a warning the
+ * user can override (it is their PIN), shown only when new keys are created.
+ */
+export function weakPinReason(pin: string): string | null {
+  const p = pin.toLowerCase();
+  if (/^[0-9]+$/u.test(p)) return 'It is digits only. Every 10 digit PIN can be tried in days on rented hardware.';
+  if (new Set(p).size < 4) return 'It uses fewer than 4 different characters.';
+  if (/^(.{1,5})\1+.{0,2}$/u.test(p)) return 'It is a short pattern repeated.';
+  const plain = p.replace(/[^a-z0-9]/gu, '');
+  let longest = 0;
+  for (const q of SEQUENCES) {
+    for (let i = 0; i < q.length; i++) {
+      for (let j = q.length; j - i >= 5 && j - i > longest; j--) {
+        if (plain.includes(q.slice(i, j))) {
+          longest = j - i;
+          break;
+        }
+      }
+    }
+  }
+  if (longest >= 5 && plain.length - longest < 6) return 'It is mostly a keyboard or alphabet sequence.';
+  const letters = p.replace(/[^a-z]/gu, '');
+  for (const w of COMMON) if (letters.includes(w.replace(/[^a-z]/gu, '')) && plain.length - w.length < 6) return 'It is built on a very common password.';
+  if (/^[a-z]+$/u.test(p) && p.length < 16) return 'It is lower case letters only. A single word or name is in every guessing list.';
+  return null;
+}
+
 export async function deriveWithChecks(
   sign: (message: string) => Promise<string>,
   account: string,
   pin: string,
 ): Promise<{ keys: Keys; signature: string }> {
+  // Returns the legacy generation keys plus the verified signature; the caller derives generation 3 from the same signature.
   const problem = pinProblem(pin);
   if (problem) throw new Error(problem);
   const message = keysMessage();

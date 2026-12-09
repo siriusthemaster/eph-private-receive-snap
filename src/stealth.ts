@@ -148,9 +148,11 @@ export function encodeAnnouncementData(ephemeralPublicKey: string, metadata: str
 }
 
 /** Pay link. Everything after # stays in the browser and is never sent to a server. */
-export function payLink(meta: string, opts: { amount?: string; note?: string; host?: string } = {}) {
+/** chain: 'rh' | 'arb' | 'base' adds c=<key> like the eph.money /r chain picker. Ethereum (or nothing) adds no c, so old links stay identical. */
+export function payLink(meta: string, opts: { amount?: string; note?: string; host?: string; chain?: string } = {}) {
   const q = new URLSearchParams({ m: metaUri(meta) });
   if (opts.amount) q.set('a', opts.amount);
   if (opts.note) q.set('n', opts.note.slice(0, 80));
+  if (opts.chain && opts.chain !== 'eth' && /^(rh|arb|base)$/u.test(opts.chain)) q.set('c', opts.chain);
   return `${opts.host ?? 'https://eph.money'}/r#${q.toString()}`;
 }
