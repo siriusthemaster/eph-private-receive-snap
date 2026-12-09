@@ -77,7 +77,17 @@ export function planToken(token: string, to: string, tokenBalance: bigint, ethBa
   return { ok: true, kind: 'token', token, amount: tokenBalance, gasLimit, gasPrice, fee, data: encodeTransfer(to, tokenBalance), txTo: token, value: 0n };
 }
 
+/** Largest token decimals() value the snap trusts. Real ERC-20s use at most 36; anything else is a broken or hostile token. */
+export const MAX_TOKEN_DECIMALS = 36;
+
+/** True for a decimals() value that is safe to store and to pass to formatUnits (an integer from 0 to 36). */
+export function isSaneDecimals(d: unknown): d is number {
+  return typeof d === 'number' && Number.isInteger(d) && d >= 0 && d <= MAX_TOKEN_DECIMALS;
+}
+
 export function formatUnits(v: bigint, decimals: number, maxFrac = 6) {
+  // Never throw on a hostile decimals value: show the raw base units instead (the home page renders every stored payment).
+  if (!isSaneDecimals(decimals)) return `${v} (raw units)`;
   const base = 10n ** BigInt(decimals);
   const whole = v / base;
   const frac = (v % base).toString().padStart(decimals, '0').slice(0, maxFrac).replace(/0+$/u, '');
@@ -110,3 +120,153 @@ export function encodeL1FeeUpperBound(unsignedTxSize: number) {
 export const L1_FEE_FALLBACK = 10n ** 13n; // 0.00001 ETH if the oracle cannot be read
 /** L1 data fee reserve: 2x the oracle bound plus 1 gwei, same rule as eph.money /r-scan. */
 export const l1Reserve = (l1Fee: bigint) => l1Fee * 2n + 10n ** 9n;
+
+/* ---------------------------------------------------------------------------------------------------------------------
+ * Bug bounty 9 Dec 2026: destination checks, H2 against the funder, and H5 (where the ETH for gas came from).
+ * Same rules as the beta web client (ephemeral-client src/lib/guards.ts), fed by what the snap can read through
+ * MetaMask's own provider.
+ * ------------------------------------------------------------------------------------------------------------------- */
+
+/** ERC-20 / EIP-7708 Transfer(address,address,uint256). */
+export const TRANSFER_TOPIC = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+/** EIP-7708: every ETH transfer with a value is logged as a Transfer emitted by this address. A contract cannot emit from it. */
+export const SYSTEM_ADDRESS = '0xfffffffffffffffffffffffffffffffffffffffe';
+
+const ALIAS_OFFSET = 0x1111000000000000000000000000000000001111n;
+const U160 = 1n << 160n;
+/** The L1 address behind an OP-stack / Arbitrum L2 alias (address minus 0x1111...1111). */
+export const l1Of = (a: string): string => `0x${((BigInt(a) - ALIAS_OFFSET + U160) % U160).toString(16).padStart(40, '0')}`;
+
+/** Destinations nothing ever comes back from (same list as the web client). Lowercase keys. */
+export const UNSPENDABLE: ReadonlyMap<string, string> = new Map([
+  ['0x0000000000000000000000000000000000000000', 'the zero address'],
+  ['0x000000000000000000000000000000000000dead', 'the 0x...dEaD burn address'],
+  ['0x55649e01b5df198d18d95b5cc5051630cfd45564', 'the ERC-5564 Announcer contract'],
+  ['0x6538e6bf4b0ebd30a8ea093027ac2422ce5d6538', 'the ERC-6538 Registry contract'],
+  ...Array.from({ length: 0x11 }, (_, i): [string, string] => {
+    const n = (i + 1).toString(16).padStart(2, '0');
+    return [`0x${'0'.repeat(38)}${n}`, `the precompile 0x...${n}`];
+  }),
+  ['0x0000000000000000000000000000000000000100', 'the P256VERIFY precompile 0x...0100'],
+  ['0xfffffffffffffffffffffffffffffffffffffffe', 'the system address 0xff...fe'],
+  ['0x000f3df6d732807ef1319fb7b8bb8522d0beac02', 'the EIP-4788 beacon roots contract'],
+  ['0x0000f90827f1c53a10cb7a02335b175320002935', 'the EIP-2935 block hash history contract'],
+]);
+
+/** Why a destination is one nothing comes back from (the list above or the L2 alias of an entry), or undefined. */
+export function unspendableName(a: string): string | undefined {
+  const k = String(a ?? '').trim().toLowerCase();
+  const plain = UNSPENDABLE.get(k);
+  if (plain || !/^0x[0-9a-f]{40}$/u.test(k)) return plain;
+  const of = UNSPENDABLE.get(l1Of(k));
+  return of ? `the L2 alias of ${of}` : undefined;
+}
+
+/**
+ * Destination check before any review: a burn address, a precompile, a system contract, or (for a token withdrawal) the token
+ * contract itself. Returns the message to show, or null when the destination is fine. Nothing is signed when this returns text.
+ */
+export function destinationBlock(to: string, tokenWithdrawn: string | null): string | null {
+  const name = unspendableName(to);
+  if (name) return `That is ${name}. Funds sent there are lost for good. Nothing was sent.`;
+  if (tokenWithdrawn && String(to).trim().toLowerCase() === tokenWithdrawn.toLowerCase()) {
+    return 'That is the token contract itself. Tokens sent there are stuck for good. Nothing was sent.';
+  }
+  return null;
+}
+
+const sameAddr = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+/** True when a and b are the same address, also when one is the L2 alias of the other. */
+export function linkedAddr(a: string, b: string): boolean {
+  if (!/^0x[0-9a-fA-F]{40}$/u.test(a) || !/^0x[0-9a-fA-F]{40}$/u.test(b)) return false;
+  return sameAddr(a, b) || sameAddr(l1Of(a), b) || sameAddr(a, l1Of(b));
+}
+
+/** What the snap read about who paid this payment in and who sent ETH to its one-time address. */
+export type FundingEvidence = {
+  /** Addresses that put the payment itself there: token Transfer senders, ETH payment senders, and the senders of their transactions. */
+  funders: string[];
+  /** False when a read needed for the funders failed (RPC error). */
+  fundersRead: boolean;
+  /** True when the transfer that brought the payment in was found on chain (not only the announcement). */
+  funderFound: boolean;
+  /** Senders of ETH that is not the payment itself (gas top-ups), with the senders of their transactions. */
+  gasFrom: string[];
+  /**
+   * ok: every ETH transfer to the address was read (EIP-7708 logs). failed: that read failed.
+   * unavailable: the network does not log plain ETH transfers yet, so gas senders cannot be listed.
+   */
+  gasRead: 'ok' | 'failed' | 'unavailable';
+  /** unavailable only: ETH on the address that the payment itself does not explain. */
+  unexplainedEth?: bigint;
+  /** Gas senders that have a stealth meta-address in the ERC-6538 registry; null when that read failed. */
+  registeredGasFrom: string[] | null;
+};
+
+/** A wallet tied to the user, and why. */
+export type Linked = { address: string; why: string };
+
+export const H2_FUNDER = 'This address paid this payment in (another address announced it). Sending back links the payment to you.';
+export const H2_UNREAD = 'Could not read who paid this payment in, so H2 cannot be checked. Nothing was sent, try again.';
+export const H2_NOT_FOUND =
+  'Only the address that announced this payment is known: the transfer that paid it in was not found. Do not send it back to whoever paid you.';
+export const H5_UNREAD = 'Could not read where the ETH for gas on this address came from, so H5 cannot be checked. Nothing was sent, try again.';
+export const H5_REGISTRY_UNREAD = 'Could not read the ERC-6538 registry for the wallet that sent the ETH for gas, so H5 cannot be checked. Nothing was sent, try again.';
+export const H5_UNKNOWN =
+  'This network does not log plain ETH transfers yet, so the snap cannot see where the ETH for gas on this address came from. If it came from a wallet linked to you, withdrawing the token links this payment to that wallet (H5).';
+
+/**
+ * H2 against the funder and H5 for a token withdrawal. `linked` are wallets tied to the user (the key wallet, wallets shared
+ * with the snap, other one-time addresses, past destinations); the destination itself always counts as linked for H5.
+ */
+export function fundingChecks(p: { to: string; tokenWithdrawal: boolean; ev: FundingEvidence; linked: Linked[] }): Check[] {
+  const out: Check[] = [];
+  const { to, ev } = p;
+  if (!ev.fundersRead) out.push({ level: 'block', code: 'H2', text: H2_UNREAD });
+  else if (ev.funders.some((a) => linkedAddr(a, to))) out.push({ level: 'block', code: 'H2', text: H2_FUNDER });
+  else if (!ev.funderFound) out.push({ level: 'warn', code: 'H2', text: H2_NOT_FOUND });
+  if (!p.tokenWithdrawal) return out;
+  if (ev.gasRead === 'failed') {
+    out.push({ level: 'block', code: 'H5', text: H5_UNREAD });
+    return out;
+  }
+  if (ev.gasRead === 'unavailable') {
+    if ((ev.unexplainedEth ?? 0n) > 0n) out.push({ level: 'warn', code: 'H5', text: H5_UNKNOWN });
+    return out;
+  }
+  const linked: Linked[] = [...p.linked, { address: to, why: 'the destination itself' }];
+  for (const g of ev.gasFrom) {
+    const hit = linked.find((l) => linkedAddr(l.address, g));
+    if (hit) {
+      out.push({ level: 'block', code: 'H5', text: `The ETH for gas on this address came from ${hit.why} (${g}). Withdrawing the token links this payment to that wallet.` });
+      return out;
+    }
+  }
+  if (ev.registeredGasFrom === null && ev.gasFrom.length > 0) {
+    out.push({ level: 'block', code: 'H5', text: H5_REGISTRY_UNREAD });
+    return out;
+  }
+  const reg = (ev.registeredGasFrom ?? [])[0];
+  if (reg) {
+    out.push({ level: 'block', code: 'H5', text: `The ETH for gas on this address came from ${reg}, which has a stealth meta-address in the ERC-6538 registry. Withdrawing the token links this payment to that wallet.` });
+  }
+  return out;
+}
+
+/** One EIP-7708 ETH transfer log, or null for any other log. Only logs emitted by SYSTEM_ADDRESS count. */
+export function parseEthTransferLog(l: { address?: string; topics?: string[]; data?: string; blockNumber?: string; transactionHash?: string } | null | undefined) {
+  if (!l || String(l.address ?? '').toLowerCase() !== SYSTEM_ADDRESS) return null;
+  const t = l.topics ?? [];
+  if (t.length !== 3 || String(t[0]).toLowerCase() !== TRANSFER_TOPIC) return null;
+  if (!/^0x[0-9a-fA-F]{64}$/u.test(String(l.data ?? ''))) return null;
+  return { from: `0x${String(t[1]).slice(-40).toLowerCase()}`, value: BigInt(String(l.data)), block: Number(BigInt(String(l.blockNumber ?? '0x0'))), tx: String(l.transactionHash ?? '').toLowerCase() };
+}
+
+/** One ERC-20 Transfer log of `token` to `to`, or null. ERC-20 shape only: three topics, emitted by the token. */
+export function parseTokenTransferLog(l: { address?: string; topics?: string[]; data?: string; transactionHash?: string } | null | undefined, token: string, to: string) {
+  if (!l || String(l.address ?? '').toLowerCase() !== token.toLowerCase()) return null;
+  const t = l.topics ?? [];
+  if (t.length !== 3 || String(t[0]).toLowerCase() !== TRANSFER_TOPIC) return null;
+  if (`0x${String(t[2]).slice(-40)}`.toLowerCase() !== to.toLowerCase()) return null;
+  return { from: `0x${String(t[1]).slice(-40).toLowerCase()}`, tx: String(l.transactionHash ?? '').toLowerCase() };
+}
