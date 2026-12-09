@@ -1,0 +1,31 @@
+name: pins
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      npm:
+        description: Also check the published npm tarball
+        type: boolean
+        default: false
+
+jobs:
+  pins:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build the Snap
+        run: npx mm-snap build
+      - name: Manifest unchanged by the build
+        run: git diff --exit-code snap.manifest.json
+      - name: Bundle and manifest match pins.json
+        run: scripts/pins-check.sh ${{ inputs.npm && '--npm' || '' }}
+      - name: Allowlist pre-checks
+        run: npm run verify:bundle

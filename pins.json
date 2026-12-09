@@ -1,0 +1,18 @@
+{
+  "comment": "Expected hashes of the 0.8.0 Snap bundle. scripts/pins-check.sh compares a fresh build (and optionally the npm tarball) with these values.",
+  "version": "0.8.0",
+  "sourceCommit": "515d6cda4f6f988bcb05064f9c9720a069605009",
+  "bundle": {
+    "path": "dist/bundle.js",
+    "bytes": 167652,
+    "sha256": "4e89546cd80d21575b09d7b9277aaa8463c412fa06b528ae57ce1aac2ffc102b"
+  },
+  "manifest": {
+    "path": "snap.manifest.json",
+    "shasum": "kNipDRT7RFwepq7b7cQNh+GB5gNdAfN7k6GVMTJCfLw="
+  },
+  "npm": {
+    "package": "eph-private-receive-snap",
+    "version": "0.8.0"
+  }
+}

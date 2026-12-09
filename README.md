@@ -124,3 +124,7 @@ Version 0.8.0. No third-party audit (not required by MetaMask for snaps that do 
 
 ## License
 Dual licensed under [MIT-0](LICENSE.MIT0) or [Apache-2.0](LICENSE.APACHE2), at your option (SPDX: `(MIT-0 OR Apache-2.0)`). Code origin: see [NOTICE.md](NOTICE.md).
+
+## Pinned bundle hashes
+
+`pins.json` holds the expected sha256 of `dist/bundle.js` and the manifest `shasum` for the current version. `scripts/pins-check.sh` checks a fresh build against it, and `scripts/pins-check.sh --npm` also checks the tarball on npm, so anyone can confirm that what MetaMask installs is the code in this repository. CI runs the check on every push and pull request (`.github/workflows/pins.yml`).
