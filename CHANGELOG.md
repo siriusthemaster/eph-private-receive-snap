@@ -3,6 +3,19 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Bug bounty fixes (reports of 8 and 9 Dec 2026). Permissions are unchanged. The snap still never sends a transaction by itself.
+
+### Fixed
+- H5 in the Snap: a token withdrawal is blocked when the ETH for gas came from the key wallet, a wallet shared with the snap, another one-time address, a past destination, the destination itself, or a wallet registered in ERC-6538. The gas senders come from EIP-7708 ETH transfer logs where the network has them; a failed read blocks. Where the network has no such logs yet (Ethereum before Glamsterdam, the L2s), the review warns when the ETH on the address is not explained by the payment.
+- H2 in the Snap: the funder of a payment is read from the chain (token Transfer logs and their transaction senders, ETH in the announcement transaction, EIP-7708 ETH logs), so a payment a relayer or router announced is blocked from going back to the wallet that paid it in. A failed read blocks; a payment whose funding transfer was not found gets a warning.
+- Withdrawals to an address nothing comes back from are refused before review: the zero address, 0x...dEaD, the precompiles, the Announcer and Registry, the system address, the EIP-4788 and EIP-2935 contracts, their L2 alias forms, and a token sent to its own contract.
+- A token whose `decimals()` is outside 0 to 36 no longer breaks the home page; it shows raw units.
+
+### Added
+- Scan further back: the first scan on a network covers a limited window (Ethereum: 50,000 blocks, about 7 days). The scan note now shows the scanned block range, and Scan further back checks older blocks one window per press.
+
 ## [0.8.0] - 2026-12-09
 
 Hybrid by default: scheme 3 first, scheme 1 as the fallback. Permissions are unchanged. The snap still never sends a transaction.

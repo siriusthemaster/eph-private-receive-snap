@@ -26,6 +26,11 @@ export type ChainCfg = {
   fee: FeeModel;
   /** New-account state gas is live (EIP-8037 style; Sepolia: about 207k for ETH to a never-used address): plain transfers must be estimated. */
   stateGas?: boolean;
+  /**
+   * First block with EIP-7708 ETH transfer logs (Glamsterdam). From there every ETH transfer is a log, so the withdraw review
+   * can list who sent ETH to a one-time address (H2 funder, H5 gas source). Missing = not active on this network yet.
+   */
+  ethTransferLogsFrom?: number;
   knownTokens: Record<string, TokenInfo>;
 };
 
@@ -72,6 +77,7 @@ export const DEFAULT_CHAIN = CHAINS[0] as ChainCfg;
 export const SEPOLIA: ChainCfg = Object.freeze({
   key: 'sepolia', id: 11155111, hex: '0xaa36a7', name: 'Sepolia', explorer: 'https://sepolia.etherscan.io', explorerName: 'Etherscan',
   logRange: 50_000, lookback: 30 * 7_200, fromBlock: null, pauseMs: 0, fee: 'l1', stateGas: true,
+  ethTransferLogsFrom: 11_856_337, // Glamsterdam on Sepolia, 6 Oct 2026 (EIP-7773)
   knownTokens: {},
 }) as ChainCfg;
 /**

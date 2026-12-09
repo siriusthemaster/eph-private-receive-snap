@@ -64,8 +64,15 @@ import {
   planEth,
   planToken,
   safetyChecks,
+  SYSTEM_ADDRESS,
+  TRANSFER_TOPIC,
+  destinationBlock,
+  fundingChecks,
+  parseEthTransferLog,
+  parseTokenTransferLog,
+  unspendableName,
 } from './withdraw';
-import type { Check } from './withdraw';
+import type { Check, FundingEvidence, Linked } from './withdraw';
 import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, PQ_CHAINS, SEPOLIA, chainById, chainByKey, chainOf, isRangeError, isRateLimit, startBlock, txUrl } from './chains';
 import { CLASSICAL_ONLY_NOTE, PQ_SCHEME_ID, pqKeysFromMaster, pqLogFilter, pqMasterFromSignatureAndPin, pqStealthPrivateKey, scanPq } from './pq';
 import { pqWithdrawLabel, type PqReceiveLabel } from './pqlabel';
@@ -1201,15 +1208,155 @@ async function l1FeeReserve(c: ChainCfg, data: string) {
   return l1Reserve(bound);
 }
 
+/** Blocks around a payment that can hold the transfer that paid it in (a day either side, as the leak scanner method). */
+const PAYMENT_WINDOW = 7_200;
+/** Most eth_getLogs pages one funding read may take before it gives up (and the check blocks). */
+const FUNDING_MAX_PAGES = 200;
+
+const topicOf = (a: string) => `0x${a.replace(/^0x/u, '').toLowerCase().padStart(64, '0')}`;
+
+/** eth_getLogs over [from, to] in pages of the chain's log range, halving the page when the RPC refuses the range. Throws on any other error. */
+async function logsPaged(c: ChainCfg, filter: { address: string; topics: (string | null)[] }, from: number, to: number): Promise<any[]> {
+  const out: any[] = [];
+  let span = Math.max(MIN_LOG_RANGE, c.logRange);
+  let pages = 0;
+  let lo = from;
+  while (lo <= to) {
+    if (pages++ >= FUNDING_MAX_PAGES) throw new Error('too many log pages');
+    const hi = Math.min(to, lo + span - 1);
+    let logs: any[];
+    try {
+      logs = (await rpc('eth_getLogs', [{ ...filter, fromBlock: `0x${lo.toString(16)}`, toBlock: `0x${hi.toString(16)}` }])) ?? [];
+    } catch (e) {
+      if (isRangeError(e) && span > MIN_LOG_RANGE) {
+        span = Math.max(MIN_LOG_RANGE, Math.floor(span / 2));
+        continue;
+      }
+      throw e;
+    }
+    if (!Array.isArray(logs)) throw new Error('bad eth_getLogs answer');
+    out.push(...logs);
+    lo = hi + 1;
+  }
+  return out;
+}
+
+/**
+ * Who paid this payment in and who sent ETH to its one-time address (bug bounty 9 Dec 2026). The announcement only names who
+ * called the Announcer; the funder can be another address (a relayer or router announces, the sender pays from its own wallet).
+ * Token payments: the token's Transfer logs to the address. ETH: the announcement transaction itself when it carried the ETH,
+ * and EIP-7708 ETH transfer logs where the network has them. Every ETH transfer that is not the payment is a gas source for H5.
+ */
+async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { from?: string; to?: string; value?: string } | null): Promise<FundingEvidence> {
+  const addr = f.stealthAddress.toLowerCase();
+  const lo = Math.max(0, f.blockNumber - PAYMENT_WINDOW);
+  const hiPay = Math.min(head, f.blockNumber + PAYMENT_WINDOW);
+  const ev: FundingEvidence = { funders: [], fundersRead: true, funderFound: false, gasFrom: [], gasRead: 'unavailable', registeredGasFrom: [] };
+  const add = (list: string[], a: unknown) => {
+    if (typeof a === 'string' && isAddress(a) && !list.some((x) => x.toLowerCase() === a.toLowerCase())) list.push(a.toLowerCase());
+  };
+  const txSenders = new Map<string, string | null>();
+  const senderOf = async (tx: string) => {
+    if (!txSenders.has(tx)) txSenders.set(tx, (await rpc('eth_getTransactionByHash', [tx]))?.from ?? null);
+    return txSenders.get(tx) ?? null;
+  };
+  let paymentEth = 0n;
+  // The announcement transaction paid the ETH in directly.
+  if (announceTx && typeof announceTx.to === 'string' && announceTx.to.toLowerCase() === addr && BigInt(announceTx.value ?? '0x0') > 0n) {
+    add(ev.funders, announceTx.from);
+    paymentEth += BigInt(announceTx.value ?? '0x0');
+    if (!f.token) ev.funderFound = true;
+  }
+  if (f.token) {
+    try {
+      const logs = await logsPaged(c, { address: f.token, topics: [TRANSFER_TOPIC, null, topicOf(addr)] }, lo, hiPay);
+      for (const l of logs) {
+        const t = parseTokenTransferLog(l, f.token, addr);
+        if (!t) continue;
+        ev.funderFound = true;
+        add(ev.funders, t.from);
+        if (t.tx) add(ev.funders, await senderOf(t.tx));
+      }
+    } catch {
+      ev.fundersRead = false;
+    }
+  }
+  const logsFrom = c.ethTransferLogsFrom;
+  if (logsFrom !== undefined && head >= logsFrom) {
+    try {
+      const logs = await logsPaged(c, { address: SYSTEM_ADDRESS, topics: [TRANSFER_TOPIC, null, topicOf(addr)] }, Math.max(lo, logsFrom), head);
+      const eth = logs.map((l) => parseEthTransferLog(l)).filter((x): x is NonNullable<typeof x> => x !== null);
+      // ETH payment: the ETH in the payment window is the payment, so its senders are funders (relayer announces, sender pays).
+      // Token payment: ETH the token's own funders sent is gas the payer included, not a top-up; any other ETH is a gas source.
+      const paymentFunders = [...ev.funders];
+      for (const e of eth) {
+        const sender = e.tx ? await senderOf(e.tx) : null;
+        const inWindow = e.block >= lo && e.block <= hiPay;
+        const isPayment = f.token ? paymentFunders.some((a) => a === e.from || a === sender?.toLowerCase()) : inWindow;
+        if (isPayment) {
+          if (!f.token) {
+            ev.funderFound = true;
+            add(ev.funders, e.from);
+            add(ev.funders, sender);
+          }
+        } else {
+          add(ev.gasFrom, e.from);
+          add(ev.gasFrom, sender);
+        }
+      }
+      ev.gasRead = 'ok';
+    } catch {
+      ev.gasRead = 'failed';
+      if (!f.token) ev.fundersRead = false;
+    }
+  }
+  if (ev.gasRead === 'unavailable') {
+    const bal = BigInt(f.balanceWei ?? '0');
+    ev.unexplainedEth = bal > paymentEth ? bal - paymentEth : 0n;
+  }
+  if (ev.gasRead === 'ok' && f.token && ev.gasFrom.length > 0) {
+    try {
+      const reg: string[] = [];
+      for (const g of ev.gasFrom) {
+        const s1 = decodeScheme1(await ethCall(metaOfCall(g, 1)));
+        const s3 = decodeScheme3Full(await ethCall(metaOfCall(g, PQ_SCHEME_ID)));
+        if (s1.status !== 'none' || s3.status !== 'none') reg.push(g);
+      }
+      ev.registeredGasFrom = reg;
+    } catch {
+      ev.registeredGasFrom = null;
+    }
+  }
+  return ev;
+}
+
+/** Wallets tied to the user that the snap knows about: the key wallet, wallets shared with the snap, other one-time addresses, past destinations. */
+async function linkedWallets(state: State, f: Found): Promise<Linked[]> {
+  const out: Linked[] = [];
+  if (isSession(state.sigKeys) && isAddress(state.sigKeys.account)) out.push({ address: state.sigKeys.account, why: 'your key wallet' });
+  const shared = await bestEffort(async () => ((await rpc('eth_accounts')) as string[]) ?? [], [] as string[]);
+  for (const a of Array.isArray(shared) ? shared : []) if (isAddress(a)) out.push({ address: a, why: 'a wallet you shared with the snap' });
+  for (const x of state.found) {
+    if (x.stealthAddress.toLowerCase() !== f.stealthAddress.toLowerCase()) out.push({ address: x.stealthAddress, why: 'another of your one-time addresses' });
+  }
+  for (const d of state.destinations ?? []) if (isAddress(d)) out.push({ address: d, why: 'a wallet you withdrew to before' });
+  return out;
+}
+
 async function buildReview(state: State, f: Found, p: Pending): Promise<string | null> {
   const to = String(p.to ?? '').trim();
   if (!isAddress(to)) return 'Enter a valid 0x address.';
+  // Burn addresses, precompiles, system contracts, and a token sent to its own contract (bug bounty 9 Dec 2026).
+  const tokenWithdrawal = (p.asset ?? 'eth') === 'token' && Boolean(f.token);
+  const destErr = destinationBlock(to, tokenWithdrawal ? f.token : null);
+  if (destErr) return destErr;
   const c = chainOf(f);
   await useChain(c);
   await refreshMany(state, c, [f]);
   const { maxFeePerGas: gasPrice, maxPriorityFeePerGas, now } = await feesNow(c);
   const payer: string | null = f.caller ?? null;
-  const payerTx: string | null = await bestEffort(async () => (await rpc('eth_getTransactionByHash', [f.txHash]))?.from ?? null, null);
+  const announceTx: { from?: string; to?: string; value?: string } | null = await bestEffort(async () => (await rpc('eth_getTransactionByHash', [f.txHash])) ?? null, null);
+  const payerTx: string | null = announceTx?.from ?? null;
   const receivedSecondsAgo: number | null = await bestEffort(async () => {
     const b = await rpc('eth_getBlockByNumber', [`0x${f.blockNumber.toString(16)}`, false]);
     return b?.timestamp && now ? now - Number(BigInt(b.timestamp)) : null;
@@ -1234,6 +1381,15 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
   }
   if (payerTx && payerTx.toLowerCase() === to.toLowerCase() && !checks.some((ch) => ch.code === 'H2')) {
     checks.unshift({ level: 'block', code: 'H2', text: 'This is the wallet that sent the payment. Sending back links the payment to you.' });
+  }
+  // H2 against the funder (not only the announcer) and H5 for a token withdrawal (bug bounty 9 Dec 2026).
+  const head = await bestEffort(async () => Number(BigInt(await rpc('eth_blockNumber'))), f.blockNumber + PAYMENT_WINDOW);
+  const ev = await readFunding(c, f, head, announceTx);
+  const fc = fundingChecks({ to, tokenWithdrawal, ev, linked: await linkedWallets(state, f) });
+  for (const ch of fc) {
+    if (ch.code === 'H2' && checks.some((x) => x.code === 'H2' && x.level === 'block')) continue;
+    if (ch.level === 'block') checks.unshift(ch);
+    else checks.push(ch);
   }
   const eth = BigInt(f.balanceWei ?? '0');
   const common = { chainId: c.id, gasPrice: gasPrice.toString(), maxPriorityFeePerGas: maxPriorityFeePerGas.toString(), checks };
@@ -1286,6 +1442,7 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
 async function sendWithdrawal(f: Found, p: Pending) {
   const r = p.review!;
   if (r.checks.some((ch) => ch.level === 'block')) throw new Error('Blocked by a safety check.');
+  if (unspendableName(r.txTo) || (r.kind === 'token' && unspendableName(`0x${r.data.slice(34, 74)}`))) throw new Error('That destination can never send anything back. Nothing was sent.');
   const c = chainOf(f);
   if ((r.chainId ?? 1) !== c.id) throw new Error('This review was made for another network. Press Change and review again. Nothing was sent.');
   await useChain(c);
