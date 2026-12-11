@@ -44,7 +44,7 @@ The snap estimates gas on Ethereum (it no longer assumes 21,000). If the estimat
 - The same unlock also derives scheme 3 keys: same signature and PIN, then the ERC-8441 reference derivation from [`@ephmoney/stealth-receive/pq`](https://www.npmjs.com/package/@ephmoney/stealth-receive). Scheme 1 and scheme 3 keys are independent.
 - The home page shows the 1250-byte scheme 3 address and `keccak256` of it (the value `commitKeys` stores in the ERC-8441 Section 4 registry). "Scan all networks (scheme 3)" reads schemeId 3 announcements on Ethereum, Robinhood Chain, Arbitrum One, Base and Sepolia; payments found are listed with "(scheme 3)" and withdraw like any other.
 - A payment to a scheme 3 address stays unlinkable even if secp256k1 is broken later (the ML-KEM-768 part protects the shared secret). Spending still uses a secp256k1 one-time account.
-- Sepolia only for now. The registry sketch (`0x0201A0e95407A48c76825Ec0DB7626037553F954`) is unaudited. Demo: https://bench.ephemeral.money/commit
+- Scheme 3 receive, scan and withdraw work on every network above (hybrid by default since 0.8.0). Only the ERC-8441 registry commitment preview (`commitKeys` in the unaudited registry sketch `0x0201A0e95407A48c76825Ec0DB7626037553F954`) is Sepolia only. Demo: https://bench.ephemeral.money/commit
 
 ## How your keys work
 - **Unlock** with one of your MetaMask accounts and a **PIN** you choose (at least 10 characters, plain keyboard characters). The PIN is typed in a masked field. New keys ask twice and warn about weak PINs.
@@ -84,7 +84,7 @@ Since 0.6.0 the snap asks only for permissions MetaMask lists as open (usable wi
 ```js
 await ethereum.request({
   method: 'wallet_requestSnaps',
-  params: { 'npm:eph-private-receive-snap': { version: '^0.6.0' } },
+  params: { 'npm:eph-private-receive-snap': { version: '^0.8.0' } },
 });
 ```
 Until the snap is listed in the MetaMask Snaps Directory it runs in MetaMask Flask only. From source:
@@ -120,7 +120,7 @@ A complete scheme 3 register, pay, announce, scan and withdraw through the snap 
 - Withdraw 0.000979 ETH (block 12277673): [0xaad29073efc41da2...](https://sepolia.etherscan.io/tx/0xaad29073efc41da2ca119a77997da6e5614108bc8b74222536a68fb184fe9d25)
 
 ## Status
-Version 0.8.0. No third-party audit (not required by MetaMask for snaps that do not use key-management APIs). See [SECURITY.md](SECURITY.md) and [THREAT_MODEL.md](THREAT_MODEL.md). Coming from 0.2.0 or later? Unlock again; you get a new receive address and your old one keeps working (see above).
+Version 0.8.1. No third-party audit (not required by MetaMask for snaps that do not use key-management APIs). See [SECURITY.md](SECURITY.md) and [THREAT_MODEL.md](THREAT_MODEL.md). Coming from 0.2.0 or later? Unlock again; you get a new receive address and your old one keeps working (see above).
 
 ## License
 Dual licensed under [MIT-0](LICENSE.MIT0) or [Apache-2.0](LICENSE.APACHE2), at your option (SPDX: `(MIT-0 OR Apache-2.0)`). Code origin: see [NOTICE.md](NOTICE.md).

@@ -5,7 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
-Bug bounty fixes (reports of 8 and 9 Dec 2026). Permissions are unchanged. The snap still never sends a transaction by itself.
+## [0.8.1] - 2026-12-11
+
+Bug bounty fixes (reports of 8 and 9 Dec 2026). Permissions are unchanged (still open permissions only, no `endowment:rpc`). The snap still never sends a transaction by itself.
 
 ### Fixed
 - H5 in the Snap: a token withdrawal is blocked when the ETH for gas came from the key wallet, a wallet shared with the snap, another one-time address, a past destination, the destination itself, or a wallet registered in ERC-6538. The gas senders come from EIP-7708 ETH transfer logs where the network has them; a failed read blocks. Where the network has no such logs yet (Ethereum before Glamsterdam, the L2s), the review warns when the ETH on the address is not explained by the payment.
@@ -15,6 +17,9 @@ Bug bounty fixes (reports of 8 and 9 Dec 2026). Permissions are unchanged. The s
 
 ### Added
 - Scan further back: the first scan on a network covers a limited window (Ethereum: 50,000 blocks, about 7 days). The scan note now shows the scanned block range, and Scan further back checks older blocks one window per press.
+
+### Docs
+- README Install example asks for `^0.8.0` (it said `^0.6.0`, which on a 0.x version never reaches 0.7 or later). The scheme 3 section now says that only the ERC-8441 registry commitment preview is Sepolia only; scheme 3 receive, scan and withdraw work on every supported network (Discord report, 10 Dec 2026).
 
 ## [0.8.0] - 2026-12-09
 
