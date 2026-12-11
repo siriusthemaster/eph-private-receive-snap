@@ -1,7 +1,7 @@
 {
   "comment": "Expected hashes of the 0.8.1 Snap bundle. scripts/pins-check.sh compares a fresh build (and optionally the npm tarball) with these values.",
   "version": "0.8.1",
-  "sourceCommit": "(set to the release commit)",
+  "sourceCommit": "73cca48e6a9931c3545374c71edc29fce1939616",
   "bundle": {
     "path": "dist/bundle.js",
     "bytes": 179505,
