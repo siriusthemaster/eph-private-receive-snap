@@ -205,6 +205,24 @@ export type FundingEvidence = {
 
 /** A wallet tied to the user, and why. */
 export type Linked = { address: string; why: string };
+export const WHY_KEY_WALLET = 'your key wallet';
+export const WHY_SHARED_WALLET = 'a wallet you shared with the snap';
+
+export const H1_KEY_WALLET = 'This is your key wallet or a wallet you shared with the snap. Withdrawing there links this payment to you (H1).';
+export const H1_REGISTERED = 'This address has registered stealth keys in the ERC-6538 registry, so it is publicly known as yours or as a receiver (H1). Use a fresh address.';
+export const H1_REGISTRY_UNREAD = 'Could not read the ERC-6538 registry for this address, so the snap cannot tell whether it is a known receiver (H1). Check it yourself.';
+
+/**
+ * H1 against the destination (0.8.2, report saepulambri, 15 Dec 2026): the key wallet and any wallet shared with the snap block,
+ * and so does an address that registered stealth keys. An unreadable registry only warns.
+ */
+export function destinationLinkChecks(p: { to: string; linked: Linked[]; registered: boolean | null }): Check[] {
+  const out: Check[] = [];
+  if (p.linked.some((l) => (l.why === WHY_KEY_WALLET || l.why === WHY_SHARED_WALLET) && linkedAddr(l.address, p.to))) out.push({ level: 'block', code: 'H1', text: H1_KEY_WALLET });
+  if (p.registered === true) out.push({ level: 'block', code: 'H1', text: H1_REGISTERED });
+  else if (p.registered === null) out.push({ level: 'warn', code: 'H1', text: H1_REGISTRY_UNREAD });
+  return out;
+}
 
 export const H2_FUNDER = 'This address paid this payment in (another address announced it). Sending back links the payment to you.';
 export const H2_UNREAD = 'Could not read who paid this payment in, so H2 cannot be checked. Nothing was sent, try again.';

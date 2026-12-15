@@ -69,11 +69,15 @@ import {
   destinationBlock,
   fundingChecks,
   fundingTransferFound,
+  destinationLinkChecks,
+  WHY_KEY_WALLET,
+  WHY_SHARED_WALLET,
   parseEthTransferLog,
   parseTokenTransferLog,
   unspendableName,
 } from './withdraw';
 import type { Check, FundingEvidence, Linked } from './withdraw';
+import { noteDuplicate, promoteFundedToken } from './announcements';
 import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, PQ_CHAINS, SEPOLIA, chainById, chainByKey, chainOf, isRangeError, isRateLimit, paymentWindowBlocks, startBlock, txUrl } from './chains';
 import { CLASSICAL_ONLY_NOTE, PQ_SCHEME_ID, pqKeysFromMaster, pqLogFilter, pqMasterFromSignatureAndPin, pqStealthPrivateKey, scanPq } from './pq';
 import { pqWithdrawLabel, type PqReceiveLabel } from './pqlabel';
@@ -122,6 +126,9 @@ type Found = {
   tokenDecimals?: number;
   tokenSymbol?: string;
   withdrawn?: string[]; // tx hashes
+  /** 0.8.2: other tokens and callers named by later announcements for this address (the Announcer is permissionless). */
+  altTokens?: string[];
+  altCallers?: string[];
   /** 3 = ERC-8441 hybrid (ML-KEM-768 + secp256k1). Missing = scheme 1. */
   scheme?: 3;
   /** scheme 3 only: the announcement, to re-derive the one-time key at withdrawal (public data, no secret). */
@@ -705,9 +712,9 @@ async function scanChain(sets: { gen: 2 | 3; keys: Keys }[], c: ChainCfg): Promi
         const mine = checkAnnouncement(set.keys, a.ephemeralPublicKey, a.viewTag, a.stealthAddress);
         if (!mine) continue;
         hit = true;
-        if (!state.found.some((f) => sameFound(f, c.id, mine))) {
-          state.found.push({ chainId: c.id, gen: set.gen, stealthAddress: mine, ephemeralPublicKey: a.ephemeralPublicKey, token: a.token, blockNumber: a.blockNumber, txHash: a.txHash, caller: a.caller });
-        }
+        const known = state.found.find((f) => sameFound(f, c.id, mine));
+        if (known) noteDuplicate(known, a.token, a.caller);
+        else state.found.push({ chainId: c.id, gen: set.gen, stealthAddress: mine, ephemeralPublicKey: a.ephemeralPublicKey, token: a.token, blockNumber: a.blockNumber, txHash: a.txHash, caller: a.caller });
         break;
       }
       if (!hit) addDecoy(state, c.id, a.stealthAddress);
@@ -778,7 +785,11 @@ async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): 
       const r = scanPq(set.k, logs ?? []);
       if (i === 0) checked += r.checked;
       for (const m of r.found) {
-        if (state.found.some((f) => sameFound(f, c.id, m.stealthAddress))) continue;
+        const known = state.found.find((f) => sameFound(f, c.id, m.stealthAddress));
+        if (known) {
+          noteDuplicate(known, m.token, m.caller);
+          continue;
+        }
         added += 1;
         state.found.push({ chainId: c.id, gen: set.gen, scheme: PQ_SCHEME_ID, stealthAddress: m.stealthAddress, ephemeralPublicKey: '', token: m.token, blockNumber: m.blockNumber, txHash: m.txHash, caller: m.caller, pqLog: m.pqLog });
       }
@@ -944,9 +955,9 @@ export async function scanFurtherBack(only?: string) {
             for (const set of sets) {
               const mine = checkAnnouncement(set.keys, a.ephemeralPublicKey, a.viewTag, a.stealthAddress);
               if (!mine) continue;
-              if (!state.found.some((f) => sameFound(f, c.id, mine))) {
-                state.found.push({ chainId: c.id, gen: set.gen, stealthAddress: mine, ephemeralPublicKey: a.ephemeralPublicKey, token: a.token, blockNumber: a.blockNumber, txHash: a.txHash, caller: a.caller });
-              }
+              const known = state.found.find((f) => sameFound(f, c.id, mine));
+              if (known) noteDuplicate(known, a.token, a.caller);
+              else state.found.push({ chainId: c.id, gen: set.gen, stealthAddress: mine, ephemeralPublicKey: a.ephemeralPublicKey, token: a.token, blockNumber: a.blockNumber, txHash: a.txHash, caller: a.caller });
               break;
             }
           }
@@ -965,7 +976,11 @@ export async function scanFurtherBack(only?: string) {
               const r = scanPq(set.k, logs);
               if (i === 0) n += r.checked;
               for (const m of r.found) {
-                if (state.found.some((f) => sameFound(f, c.id, m.stealthAddress))) continue;
+                const known = state.found.find((f) => sameFound(f, c.id, m.stealthAddress));
+                if (known) {
+                  noteDuplicate(known, m.token, m.caller);
+                  continue;
+                }
                 state.found.push({ chainId: c.id, gen: set.gen, scheme: PQ_SCHEME_ID, stealthAddress: m.stealthAddress, ephemeralPublicKey: '', token: m.token, blockNumber: m.blockNumber, txHash: m.txHash, caller: m.caller, pqLog: m.pqLog });
               }
             }
@@ -1037,6 +1052,13 @@ async function refreshMany(state: State, c: ChainCfg, list: Found[]) {
 async function refreshBalances(f: Found) {
   const c = chainOf(f);
   f.balanceWei = await bestEffort(async () => BigInt(await rpc('eth_getBalance', [f.stealthAddress, 'latest'])).toString(), f.balanceWei);
+  // 0.8.2: a front-running announcement can name a token that holds nothing. Show a candidate token that holds something instead.
+  const promoted = await promoteFundedToken(f, async (tk) => bestEffort(async () => BigInt(await rpc('eth_call', [{ to: tk, data: encodeBalanceOf(f.stealthAddress) }, 'latest'])), null as bigint | null));
+  if (promoted) {
+    delete f.tokenBalance;
+    delete f.tokenDecimals;
+    delete f.tokenSymbol;
+  }
   if (f.token) {
     const token = f.token;
     f.tokenBalance = await bestEffort(async () => BigInt(await rpc('eth_call', [{ to: token, data: encodeBalanceOf(f.stealthAddress) }, 'latest'])).toString(), f.tokenBalance);
@@ -1341,9 +1363,9 @@ async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { fr
 /** Wallets tied to the user that the snap knows about: the key wallet, wallets shared with the snap, other one-time addresses, past destinations. */
 async function linkedWallets(state: State, f: Found): Promise<Linked[]> {
   const out: Linked[] = [];
-  if (isSession(state.sigKeys) && isAddress(state.sigKeys.account)) out.push({ address: state.sigKeys.account, why: 'your key wallet' });
+  if (isSession(state.sigKeys) && isAddress(state.sigKeys.account)) out.push({ address: state.sigKeys.account, why: WHY_KEY_WALLET });
   const shared = await bestEffort(async () => ((await rpc('eth_accounts')) as string[]) ?? [], [] as string[]);
-  for (const a of Array.isArray(shared) ? shared : []) if (isAddress(a)) out.push({ address: a, why: 'a wallet you shared with the snap' });
+  for (const a of Array.isArray(shared) ? shared : []) if (isAddress(a)) out.push({ address: a, why: WHY_SHARED_WALLET });
   for (const x of state.found) {
     if (x.stealthAddress.toLowerCase() !== f.stealthAddress.toLowerCase()) out.push({ address: x.stealthAddress, why: 'another of your one-time addresses' });
   }
@@ -1393,7 +1415,19 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
   // H2 against the funder (not only the announcer) and H5 for a token withdrawal (bug bounty 9 Dec 2026).
   const head = await bestEffort(async () => Number(BigInt(await rpc('eth_blockNumber'))), f.blockNumber + PAYMENT_WINDOW);
   const ev = await readFunding(c, f, head, announceTx);
-  const fc = fundingChecks({ to, tokenWithdrawal, ev, linked: await linkedWallets(state, f) });
+  const linkedNow = await linkedWallets(state, f);
+  const fc = fundingChecks({ to, tokenWithdrawal, ev, linked: linkedNow });
+  // H1 against the destination: key wallet, shared wallets and registered receivers (0.8.2). Later announcers are payers too.
+  const registered = await bestEffort(async () => {
+    const r1 = await ethCall(metaOfCall(to, 1));
+    const r3 = await ethCall(metaOfCall(to, PQ_SCHEME_ID));
+    if (!r1 || r1 === '0x' || !r3 || r3 === '0x') throw new Error('no registry answer'); // nothing deployed here or the node gave no answer: unreadable
+    return decodeScheme1(r1).status !== 'none' || decodeScheme3Full(r3).status !== 'none';
+  }, null as boolean | null);
+  fc.push(...destinationLinkChecks({ to, linked: linkedNow, registered }));
+  if ((f.altCallers ?? []).some((a) => a.toLowerCase() === to.toLowerCase()) && !checks.some((ch) => ch.code === 'H2' && ch.level === 'block')) {
+    fc.unshift({ level: 'block', code: 'H2', text: 'This address also announced this payment. Sending back links the payment to you.' });
+  }
   for (const ch of fc) {
     if (ch.code === 'H2' && checks.some((x) => x.code === 'H2' && x.level === 'block')) continue;
     if (ch.level === 'block') checks.unshift(ch);
