@@ -68,12 +68,13 @@ import {
   TRANSFER_TOPIC,
   destinationBlock,
   fundingChecks,
+  fundingTransferFound,
   parseEthTransferLog,
   parseTokenTransferLog,
   unspendableName,
 } from './withdraw';
 import type { Check, FundingEvidence, Linked } from './withdraw';
-import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, PQ_CHAINS, SEPOLIA, chainById, chainByKey, chainOf, isRangeError, isRateLimit, startBlock, txUrl } from './chains';
+import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, PQ_CHAINS, SEPOLIA, chainById, chainByKey, chainOf, isRangeError, isRateLimit, paymentWindowBlocks, startBlock, txUrl } from './chains';
 import { CLASSICAL_ONLY_NOTE, PQ_SCHEME_ID, pqKeysFromMaster, pqLogFilter, pqMasterFromSignatureAndPin, pqStealthPrivateKey, scanPq } from './pq';
 import { pqWithdrawLabel, type PqReceiveLabel } from './pqlabel';
 import type { RawLog, SnapPqKeys } from './pq';
@@ -1209,7 +1210,7 @@ async function l1FeeReserve(c: ChainCfg, data: string) {
 }
 
 /** Blocks around a payment that can hold the transfer that paid it in (a day either side, as the leak scanner method). */
-const PAYMENT_WINDOW = 7_200;
+const PAYMENT_WINDOW = 7_200; // Ethereum default only; readFunding uses paymentWindowBlocks(chain)
 /** Most eth_getLogs pages one funding read may take before it gives up (and the check blocks). */
 const FUNDING_MAX_PAGES = 200;
 
@@ -1249,8 +1250,9 @@ async function logsPaged(c: ChainCfg, filter: { address: string; topics: (string
  */
 async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { from?: string; to?: string; value?: string } | null): Promise<FundingEvidence> {
   const addr = f.stealthAddress.toLowerCase();
-  const lo = Math.max(0, f.blockNumber - PAYMENT_WINDOW);
-  const hiPay = Math.min(head, f.blockNumber + PAYMENT_WINDOW);
+  const win = paymentWindowBlocks(c);
+  const lo = Math.max(0, f.blockNumber - win);
+  const hiPay = Math.min(head, f.blockNumber + win);
   const ev: FundingEvidence = { funders: [], fundersRead: true, funderFound: false, gasFrom: [], gasRead: 'unavailable', registeredGasFrom: [] };
   const add = (list: string[], a: unknown) => {
     if (typeof a === 'string' && isAddress(a) && !list.some((x) => x.toLowerCase() === a.toLowerCase())) list.push(a.toLowerCase());
@@ -1270,13 +1272,16 @@ async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { fr
   if (f.token) {
     try {
       const logs = await logsPaged(c, { address: f.token, topics: [TRANSFER_TOPIC, null, topicOf(addr)] }, lo, hiPay);
+      const values: bigint[] = [];
       for (const l of logs) {
         const t = parseTokenTransferLog(l, f.token, addr);
         if (!t) continue;
-        ev.funderFound = true;
+        values.push(t.value);
         add(ev.funders, t.from);
         if (t.tx) add(ev.funders, await senderOf(t.tx));
       }
+      // Dust does not count as the funding transfer (0.8.2). Its sender is still a funder: sending back to it stays blocked.
+      ev.funderFound = fundingTransferFound(values, f.tokenBalance === undefined ? null : BigInt(f.tokenBalance));
     } catch {
       ev.fundersRead = false;
     }
@@ -1289,13 +1294,14 @@ async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { fr
       // ETH payment: the ETH in the payment window is the payment, so its senders are funders (relayer announces, sender pays).
       // Token payment: ETH the token's own funders sent is gas the payer included, not a top-up; any other ETH is a gas source.
       const paymentFunders = [...ev.funders];
+      const ethValues: bigint[] = [];
       for (const e of eth) {
         const sender = e.tx ? await senderOf(e.tx) : null;
         const inWindow = e.block >= lo && e.block <= hiPay;
         const isPayment = f.token ? paymentFunders.some((a) => a === e.from || a === sender?.toLowerCase()) : inWindow;
         if (isPayment) {
           if (!f.token) {
-            ev.funderFound = true;
+            ethValues.push(e.value);
             add(ev.funders, e.from);
             add(ev.funders, sender);
           }
@@ -1304,6 +1310,8 @@ async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { fr
           add(ev.gasFrom, sender);
         }
       }
+      // Dust does not count as the funding transfer (0.8.2); its sender is still listed as a funder.
+      if (!f.token && fundingTransferFound(ethValues, f.balanceWei === undefined ? null : BigInt(f.balanceWei))) ev.funderFound = true;
       ev.gasRead = 'ok';
     } catch {
       ev.gasRead = 'failed';

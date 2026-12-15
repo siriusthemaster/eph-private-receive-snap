@@ -216,6 +216,18 @@ export const H5_UNKNOWN =
   'This network does not log plain ETH transfers yet, so the snap cannot see where the ETH for gas on this address came from. If it came from a wallet linked to you, withdrawing the token links this payment to that wallet (H5).';
 
 /**
+ * Is one of the transfers into a one-time address plausibly the payment itself? A transfer of 1 wei (dust) must not count: it
+ * would switch off the "funder not found" warning for whoever sent it (report 0xbrian111, 15 Dec 2026). A transfer counts when it
+ * is at least half of what the address holds. With no known balance (0 or missing) any non-zero transfer counts, as before 0.8.2.
+ */
+export function fundingTransferFound(values: readonly bigint[], balance: bigint | null | undefined): boolean {
+  const max = values.reduce((m, v) => (v > m ? v : m), 0n);
+  if (max <= 0n) return false;
+  if (balance === null || balance === undefined || balance <= 0n) return true;
+  return max * 2n >= balance;
+}
+
+/**
  * H2 against the funder and H5 for a token withdrawal. `linked` are wallets tied to the user (the key wallet, wallets shared
  * with the snap, other one-time addresses, past destinations); the destination itself always counts as linked for H5.
  */
@@ -268,5 +280,12 @@ export function parseTokenTransferLog(l: { address?: string; topics?: string[]; 
   const t = l.topics ?? [];
   if (t.length !== 3 || String(t[0]).toLowerCase() !== TRANSFER_TOPIC) return null;
   if (`0x${String(t[2]).slice(-40)}`.toLowerCase() !== to.toLowerCase()) return null;
-  return { from: `0x${String(t[1]).slice(-40).toLowerCase()}`, tx: String(l.transactionHash ?? '').toLowerCase() };
+  let value = 0n;
+  try {
+    const d = String(l.data ?? '0x');
+    value = d === '0x' ? 0n : BigInt(d);
+  } catch {
+    value = 0n;
+  }
+  return { from: `0x${String(t[1]).slice(-40).toLowerCase()}`, tx: String(l.transactionHash ?? '').toLowerCase(), value };
 }

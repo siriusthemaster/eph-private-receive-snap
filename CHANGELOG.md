@@ -5,6 +5,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Fixed (planned 0.8.2, not released)
+- H2 funding search window: it was a fixed 7,200 blocks either side of the announcement, which is a day on Ethereum but 4 hours on Base and 30 minutes on Arbitrum One. It is now about one day on every network, so a payer whose transfer lands late is still found and the hard block no longer downgrades to a warning. Reported by 0xbrian111.
+- H2 dust: any token or ETH transfer into the one-time address used to count as the funding transfer. A transfer of 1 wei no longer does: the payment must be at least half of what the address holds. The sender of a dust transfer is still listed as a funder, so sending back to it stays blocked. Reported by 0xbrian111.
+
 ## [0.8.1] - 2026-12-11
 
 Bug bounty fixes (reports of 8 and 9 Dec 2026). Permissions are unchanged (still open permissions only, no `endowment:rpc`). The snap still never sends a transaction by itself.
