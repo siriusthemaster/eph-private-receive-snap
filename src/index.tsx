@@ -106,6 +106,7 @@ import {
 import type { LookupResult } from './registry';
 import { PQ_REGISTRY, registerPqKeysRequest } from './pq';
 import { classifyRecipientCode, POISONING_WARNING } from './poisoning';
+import { EIP1967_IMPL_SLOT, implFromSlot, permitCheck, permitPath, type PermitPath } from './permitcheck';
 import { resolveCommittedMetaAddress, metaAddressToUri } from '@ephmoney/stealth-receive/pq';
 
 export const INITIAL_LOOKBACK = 50_000; // Ethereum: blocks scanned on first run (about 7 days). Other chains: see chains.ts
@@ -1402,6 +1403,20 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
   const toCode = await bestEffort(async () => String((await rpc('eth_getCode', [to, 'latest'])) ?? '0x'), null as string | null);
   if (classifyRecipientCode(to, toCode).knownPoisoning) {
     checks.unshift({ level: 'warn', code: 'P1', text: POISONING_WARNING });
+  }
+  // E1: the token's permit is checked with ecrecover only, so a permit-based (gasless or relayed) spend from
+  // this one-time address stops working once its ECDSA key is retired (EIP-7851 / EIP-8151). Never blocks.
+  if (tokenWithdrawal && f.token) {
+    const token = f.token;
+    const path = await bestEffort(async () => {
+      const code = String((await rpc('eth_getCode', [token, 'latest'])) ?? '0x');
+      const slot = await bestEffort(async () => String((await rpc('eth_getStorageAt', [token, EIP1967_IMPL_SLOT, 'latest'])) ?? '0x'), null as string | null);
+      const impl = implFromSlot(slot);
+      const implCode = impl ? await bestEffort(async () => String((await rpc('eth_getCode', [impl, 'latest'])) ?? '0x'), null as string | null) : undefined;
+      return permitPath(code, implCode);
+    }, 'unknown' as PermitPath);
+    const e1 = permitCheck(path);
+    if (e1) checks.push(e1);
   }
   // Honest PQ label (scheme 3 discovery + destination Account Facts). Informational; never blocks.
   let pqLabel: PqReceiveLabel | undefined;

@@ -219,6 +219,28 @@ describe('withdraw in the snap (simulation)', () => {
     expect(tx.gasLimit).toBe(78_000n); // 65000 estimate + 20%
   });
 
+  it('E1: a token whose permit is checked with ecrecover only gets the E1 warning; a 1271-capable one does not', async () => {
+    const permitOnly = `0x6080604052${'63d505accf'}${'00'.repeat(220)}`;
+    const with1271 = `0x6080604052${'63d505accf'}14${'631626ba7e'}${'00'.repeat(220)}`;
+    for (const [code, warn] of [[permitOnly, true], [with1271, false]] as const) {
+      const { home, sent } = await setup({ token: true, ethWei: 10n ** 16n, tokenUnits: 25_000_000n, code: (a) => (a.toLowerCase() === USDC.toLowerCase() ? code : '0x') });
+      await home.getInterface().clickElement('wd-0');
+      const ui = home.getInterface();
+      await ui.typeInField('to', DEST);
+      await ui.selectInDropdown('asset', 'token');
+      await ui.clickElement('wd-review');
+      const t = text(home.getInterface().content);
+      expect(t).toContain('review withdrawal');
+      if (warn) {
+        expect(t).toContain('check (e1)');
+        expect(t).toContain('ecrecover only');
+      } else {
+        expect(t).not.toContain('check (e1)');
+      }
+      expect(sent).toHaveLength(0);
+    }
+  });
+
   it('rejects an invalid destination', async () => {
     const { home, sent } = await setup({ ethWei: 10n ** 15n });
     await home.getInterface().clickElement('wd-0');
