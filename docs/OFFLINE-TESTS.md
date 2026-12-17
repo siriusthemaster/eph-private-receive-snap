@@ -21,6 +21,26 @@ Loopback stays direct (`NO_PROXY=localhost,127.0.0.1,::1`), so the local snap se
 The test suite today starts one program that is not node: `anvil` in `test-node/pq-e2e.test.mjs`,
 on loopback and without `--fork-url`, so it opens no outside connection.
 
-For a hard guarantee run the suite in an OS-level sandbox as well, for example
-`sandbox-exec` on macOS with a profile that denies `network-outbound` except localhost, or a
-network namespace with only `lo` on Linux. Those are not part of the CI job.
+For a hard guarantee use the strict mode below.
+
+## Strict mode: `npm run test:offline:strict`
+
+`test-node/offline-strict.mjs` runs `npm run test:offline` (all three layers above stay on) inside
+an OS sandbox that denies every outbound connection except loopback:
+
+| Platform | Sandbox |
+| --- | --- |
+| macOS | `sandbox-exec` with an inline profile: `network-outbound` denied except `localhost` and local unix sockets; the mDNSResponder socket is denied, so DNS fails as well |
+| Linux | a new network namespace with only `lo` up: `unshare -rn` (unprivileged user namespace), or `sudo -n -E unshare --net` and back to the calling user where unprivileged namespaces are off (Ubuntu 24.04 default, GitHub runners) |
+| other, or neither works | prints `SKIP` and exits 0; `OFFLINE_STRICT_REQUIRED=1` turns the skip into a failure |
+
+Before the suite starts, the same sandbox runs a raw socket probe: a node process without the guard
+and without proxy variables tries a TCP connect to 1.1.1.1:443 and a DNS lookup of example.com.
+Both must fail, otherwise the run stops with `the raw socket probe was not blocked`. So a strict
+run that passes has shown, in that run, that a program ignoring the proxy variables could not get
+out. `node test-node/offline-strict.mjs --probe-only` runs only the probe;
+`node test-node/offline-strict.mjs -- <cmd>` runs any command this way.
+
+Limits: `sandbox-exec` is marked deprecated by Apple (it still works on macOS 14). If a later macOS
+removes it, strict mode skips on macOS and `test:offline` keeps its current coverage. On Linux the
+namespace blocks the whole network stack for every process in it, including UDP and raw sockets.

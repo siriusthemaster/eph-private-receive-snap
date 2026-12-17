@@ -23,6 +23,7 @@
     "test": "jest && node --test test-node/net-guard.test.mjs test-node/tx-viem.test.mjs test-node/sigkeys-viem.test.mjs test-node/pq-e2e.test.mjs test-node/registry-live.test.mjs test-node/pq-demo-live.test.mjs",
     "test:node": "node --test test-node/tx-viem.test.mjs test-node/sigkeys-viem.test.mjs test-node/pq-e2e.test.mjs test-node/registry-live.test.mjs test-node/pq-demo-live.test.mjs",
     "test:offline": "node test-node/offline.mjs",
+    "test:offline:strict": "node test-node/offline-strict.mjs",
     "test:e2e": "node --test test-node/pq-e2e.test.mjs test-node/registry-live.test.mjs test-node/pq-demo-live.test.mjs",
     "prepublishOnly": "npm run typecheck && mm-snap build && mm-snap manifest && npm test && npm run verify:bundle",
     "lint:manifest": "mm-snap manifest",

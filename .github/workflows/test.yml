@@ -22,3 +22,21 @@ jobs:
         run: git diff --exit-code snap.manifest.json
       - name: Offline tests with the network guard
         run: npm run test:offline
+
+  # Same suite inside a network namespace with only lo (test-node/offline-strict.mjs). Fails if the
+  # namespace cannot be made (OFFLINE_STRICT_REQUIRED) or if its raw socket probe gets out.
+  test-offline-strict:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Build the Snap (jest loads dist/bundle.js)
+        run: npm run build
+      - name: Offline tests in an OS network sandbox
+        run: npm run test:offline:strict
+        env:
+          OFFLINE_STRICT_REQUIRED: '1'
