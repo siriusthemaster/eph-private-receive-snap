@@ -13,4 +13,6 @@ module.exports = {
     '^@ephmoney/stealth-receive$': '<rootDir>/node_modules/@ephmoney/stealth-receive/dist/index.js',
   },
   testTimeout: 60000,
+  // No-op unless test:offline preloads test-node/net-guard.mjs; then an outside connection fails the test.
+  setupFilesAfterEnv: ['<rootDir>/test-node/jest-net-guard.mjs'],
 };
