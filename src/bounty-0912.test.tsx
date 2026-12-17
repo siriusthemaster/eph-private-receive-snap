@@ -109,6 +109,7 @@ async function sepoliaTokenSnap(sim: Sim) {
         return { from: txFrom[h] ?? ANNOUNCER_CALLER, to: '0x55649E01B5Df198D18D95b5cc5051630cfD45564', value: '0x0' };
       }
       case 'eth_getCode': return '0x';
+      case 'eth_getStorageAt': return `0x${'0'.repeat(64)}`; // empty slot (not a proxy); unmocked methods go to a public RPC
       case 'eth_getTransactionCount': return '0x0';
       case 'eth_estimateGas': return '0x186a0';
       case 'eth_sendRawTransaction': sent.push(req.params[0]); return `0x${'ef'.repeat(32)}`;

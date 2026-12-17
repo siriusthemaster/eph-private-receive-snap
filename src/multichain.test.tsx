@@ -87,6 +87,7 @@ function mockChains(snap: any, simsIn: Record<string, ChainSim>, opts: { known?:
       case 'eth_maxPriorityFeePerGas': return `0x${(sim.prio ?? 10n ** 9n).toString(16)}`;
       case 'eth_getTransactionByHash': return { from: PAYER };
       case 'eth_getCode': return '0x';
+      case 'eth_getStorageAt': return `0x${'0'.repeat(64)}`; // empty slot (not a proxy); unmocked methods go to a public RPC
       case 'eth_estimateGas':
         if (sim.estimate === 'fail') throw new Error('execution reverted');
         return `0x${(sim.estimate ?? 21_000n).toString(16)}`;
