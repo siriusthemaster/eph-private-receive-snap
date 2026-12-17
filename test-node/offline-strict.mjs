@@ -73,12 +73,13 @@ function wrapper() {
       return { name: 'unshare -rn', wrap: (cmd) => ['unshare', '-rn', 'sh', '-c', `${upLo} && exec "$@"`, 'sh', ...cmd] };
     }
     if (ok(['sudo', '-n', 'unshare', '--net', 'sh', '-c', upLo])) {
-      // Root only for the namespace and `lo`; the command runs as the calling user with its env.
+      // Root only for the namespace and `lo`; the command runs as the calling user. sudo resets the
+      // environment (and may refuse -E), so the environment goes through `env -i K=V ...` instead.
       return {
         name: 'sudo unshare --net',
-        wrap: (cmd) => [
-          'sudo', '-n', '-E', 'unshare', '--net', 'sh', '-c', `${upLo} && exec sudo -n -E -u "$0" "$@"`, user,
-          'env', `PATH=${process.env.PATH}`, `HOME=${process.env.HOME}`, ...cmd,
+        wrap: (cmd, e) => [
+          'sudo', '-n', 'unshare', '--net', 'sh', '-c', `${upLo} && exec sudo -n -u "$0" "$@"`, user,
+          'env', '-i', ...Object.entries(e).map(([k, v]) => `${k}=${v}`), ...cmd,
         ],
       };
     }
@@ -97,7 +98,7 @@ if (w.skip) {
 const probeEnv = { ...process.env, NODE_OPTIONS: '' };
 for (const k of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) delete probeEnv[k];
 process.stderr.write(`[offline:strict] sandbox: ${w.name}\n`);
-const p = w.wrap(probe);
+const p = w.wrap(probe, probeEnv);
 const pr = spawnSync(p[0], p.slice(1), { stdio: 'inherit', env: probeEnv });
 if (pr.status !== 0) {
   process.stderr.write('[offline:strict] FAIL: the raw socket probe was not blocked; the sandbox does not deny the network\n');
@@ -105,6 +106,7 @@ if (pr.status !== 0) {
 }
 if (probeOnly) process.exit(0);
 
-const s = w.wrap(suite);
-const r = spawnSync(s[0], s.slice(1), { stdio: 'inherit', env: { ...process.env, EPH_OFFLINE_STRICT: w.name } });
+const suiteEnv = { ...process.env, EPH_OFFLINE_STRICT: w.name };
+const s = w.wrap(suite, suiteEnv);
+const r = spawnSync(s[0], s.slice(1), { stdio: 'inherit', env: suiteEnv });
 process.exit(r.status ?? 1);

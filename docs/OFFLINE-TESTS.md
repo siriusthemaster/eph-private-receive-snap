@@ -31,7 +31,7 @@ an OS sandbox that denies every outbound connection except loopback:
 | Platform | Sandbox |
 | --- | --- |
 | macOS | `sandbox-exec` with an inline profile: `network-outbound` denied except `localhost` and local unix sockets; the mDNSResponder socket is denied, so DNS fails as well |
-| Linux | a new network namespace with only `lo` up: `unshare -rn` (unprivileged user namespace), or `sudo -n -E unshare --net` and back to the calling user where unprivileged namespaces are off (Ubuntu 24.04 default, GitHub runners) |
+| Linux | a new network namespace with only `lo` up: `unshare -rn` (unprivileged user namespace), or `sudo -n unshare --net` and back to the calling user with its environment where unprivileged namespaces are off (Ubuntu 24.04 default, GitHub runners) |
 | other, or neither works | prints `SKIP` and exits 0; `OFFLINE_STRICT_REQUIRED=1` turns the skip into a failure |
 
 Before the suite starts, the same sandbox runs a raw socket probe: a node process without the guard
