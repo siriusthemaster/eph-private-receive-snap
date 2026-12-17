@@ -33,6 +33,12 @@ In both changed builds the only difference in the bundle is the id of that one m
   committed lockfile. No symlinked or shared `node_modules`, no worktree that borrows the parent's.
 - `scripts/release-reproducible.sh` already does this (`git archive` into a temporary directory,
   then `npm ci`), and so do the CI jobs (fresh checkout, `npm ci`).
+- `npm run build`, `npm run build:clean`, `npm start` and `prepublishOnly` run a preflight first
+  (`npm run preflight`, `scripts/check-node-modules.mjs`). It stops the build when `node_modules`
+  is missing, a symlink, not the project's own directory, lacks a package from `package.json`, or
+  when `fast-safe-stringify` resolves from outside it. `SNAP_PREFLIGHT_WARN_ONLY=1` turns the stop
+  into a warning; a manifest from such a build is not for committing. Calling `npx mm-snap build`
+  directly (as the CI jobs do, after a fresh `npm ci`) skips the preflight.
 - If `git status` shows `snap.manifest.json` modified after a build, do not commit it. Check where
   `node_modules` comes from first (`ls -ld node_modules`, `node -p "require.resolve('fast-safe-stringify')"`).
 
