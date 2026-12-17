@@ -1,3 +1,5 @@
+const { testTimeoutMs } = require('./test-node/jest-timeout.cjs');
+
 module.exports = {
   preset: '@metamask/snaps-jest',
   transform: {
@@ -12,7 +14,8 @@ module.exports = {
     '^@ephmoney/stealth-receive/pq$': '<rootDir>/node_modules/@ephmoney/stealth-receive/dist/pq/index.js',
     '^@ephmoney/stealth-receive$': '<rootDir>/node_modules/@ephmoney/stealth-receive/dist/index.js',
   },
-  testTimeout: 60000,
+  // 60 s, scaled up on a busy machine or set with JEST_TEST_TIMEOUT (see test-node/jest-timeout.cjs).
+  testTimeout: testTimeoutMs(),
   // No-op unless test:offline preloads test-node/net-guard.mjs; then an outside connection fails the test.
   setupFilesAfterEnv: ['<rootDir>/test-node/jest-net-guard.mjs'],
 };
