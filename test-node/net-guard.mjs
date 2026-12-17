@@ -3,8 +3,15 @@
 // all open their sockets through net.Socket#connect. Loopback and IPC stay allowed
 // (snaps-jest serves the bundle on localhost). A refused connection fails the run:
 // jest fails the test through test-node/jest-net-guard.mjs, any other process exits non zero.
+//
+// Child processes: NODE_OPTIONS is inherited, so node children load this guard too. When
+// EPH_NET_GUARD_LOG names a file (test-node/offline.mjs sets it), every refused attempt is also
+// appended there, so an attempt in a child whose exit code nobody checks still fails the run.
+// Children that are not node (anvil, curl) are covered by the trap proxy in test-node/net-trap.mjs
+// only if they honor HTTP_PROXY / HTTPS_PROXY; see docs/OFFLINE-TESTS.md for what stays uncovered.
 import net from 'node:net';
 import dns from 'node:dns';
+import { appendFileSync } from 'node:fs';
 
 const LOOPBACK = new Set(['localhost', '127.0.0.1', '::1', '0:0:0:0:0:0:0:1', '::ffff:127.0.0.1']);
 
@@ -21,6 +28,14 @@ if (!net.__ephNetGuard) {
   const record = (what) => {
     guard.blocked.push(what);
     process.stderr.write(`[net-guard] BLOCKED outside connection: ${what}\n`);
+    const log = process.env.EPH_NET_GUARD_LOG;
+    if (log) {
+      try {
+        appendFileSync(log, `node pid ${process.pid}: ${what}\n`);
+      } catch {
+        // the process still fails through its own exit code
+      }
+    }
   };
 
   const origConnect = net.Socket.prototype.connect;
