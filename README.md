@@ -104,7 +104,7 @@ Removed in 0.6.0. The snap no longer exposes a dapp API (`getMetaAddress`, `getP
 npm ci
 npm run typecheck
 npm run lint
-npm test              # snaps-jest unit + integration, fast-check properties, viem cross-checks,
+npm test              # builds dist/bundle.js first (pretest), then snaps-jest unit + integration, fast-check properties, viem cross-checks,
                       # scheme 3 e2e on a fresh anvil (needs foundry's anvil) and a read-only live Sepolia check (SKIP_LIVE=1 skips it)
 npm run build         # dist/bundle.js, updates the manifest shasum
 npm run verify:bundle # no key-management APIs in the bundle, exact permission set, manifest consistency
