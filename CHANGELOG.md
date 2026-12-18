@@ -5,6 +5,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+### Changed
+- Bundles `@ephmoney/stealth-receive` 0.5.2 (was 0.2.0), pinned exactly (PR 7).
+
 ## [0.8.1] - 2026-12-11
 
 Bug bounty fixes (reports of 8 and 9 Dec 2026). Permissions are unchanged (still open permissions only, no `endowment:rpc`). The snap still never sends a transaction by itself.
