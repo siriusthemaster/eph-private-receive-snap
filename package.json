@@ -20,6 +20,7 @@
     "build": "mm-snap build",
     "serve": "mm-snap serve",
     "start": "mm-snap watch",
+    "pretest": "mm-snap build",
     "test": "jest && node --test test-node/tx-viem.test.mjs test-node/sigkeys-viem.test.mjs test-node/pq-e2e.test.mjs test-node/registry-live.test.mjs test-node/pq-demo-live.test.mjs test-node/erc8441-conformance.test.mjs",
     "test:node": "node --test test-node/tx-viem.test.mjs test-node/sigkeys-viem.test.mjs test-node/pq-e2e.test.mjs test-node/registry-live.test.mjs test-node/pq-demo-live.test.mjs test-node/erc8441-conformance.test.mjs",
     "test:offline": "SKIP_LIVE=1 npm test",
