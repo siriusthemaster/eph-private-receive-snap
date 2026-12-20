@@ -487,8 +487,21 @@ async function unlockLegacy() {
   const { keys: legacy, signature } = await deriveWithChecks(sign, account, pin);
   const st = await getState();
   if (!isSession(st.sigKeys)) throw new LockedError();
-  if (legacy.meta !== st.legacyMeta) throw new Error('This PIN does not open your old address. Nothing was changed.');
+  // On a same-device migration with a separate PIN, legacyMeta already holds the verified old meta-address.
+  // On a fresh-device restore with a new PIN (legacySeparatePin === false), allow opening the true pre-0.5 PIN.
+  if (st.legacySeparatePin && legacy.meta !== st.legacyMeta) {
+    throw new Error('This PIN does not open your old address. Nothing was changed.');
+  }
+  const changedLegacy = !st.sigKeys.legacy || st.sigKeys.legacy.meta !== legacy.meta;
+  st.legacyMeta = legacy.meta;
+  if (legacy.meta !== st.sigKeys.legacy?.meta && !st.legacySeparatePin) st.legacySeparatePin = true;
   st.sigKeys.legacy = { meta: legacy.meta, ...storedKeyMaterial(legacy), pqMaster: hex(pqMasterFromSignatureAndPin(signature, pin)) };
+  // Rewind scan cursors (keeping st.found intact) so payments to the newly-opened old address
+  // are not skipped by scans that ran before Open old address was clicked.
+  if (changedLegacy) {
+    st.lastBlock = null;
+    st.scans = {};
+  }
   await setState(st);
 }
 
@@ -1764,7 +1777,7 @@ function registryUi(meta: string, state: State, lookupNote?: string) {
 function legacyUi(state: State) {
   const sk = isSession(state.sigKeys) ? state.sigKeys : null;
   const oldPayments = state.found.filter((f) => (f.gen ?? 2) === 2);
-  if (!state.migration && oldPayments.length === 0) return null;
+    if (!state.legacyMeta && !state.migration && !state.legacySeparatePin && oldPayments.length === 0) return null;
   const open = Boolean(sk?.legacy);
   return (
     <Section>
@@ -1772,7 +1785,11 @@ function legacyUi(state: State) {
       <Text>{open ? 'Still scanned on every network. Withdraw its payments, then stop sharing it: it keeps the weaker PIN protection of older versions.' : 'It opens with your old PIN, so it is not scanned right now. Open it to scan and withdraw its payments.'}</Text>
       {state.legacyMeta ? <Text>{`Old address starts with ${metaUri(state.legacyMeta).slice(0, 22)}...`}</Text> : null}
       <Text>{`Payments found on it: ${oldPayments.length}`}</Text>
-      {!open && state.legacySeparatePin ? <Button name="legacy-open">Open old address</Button> : null}
+      {!open && state.legacySeparatePin ? (
+        <Button name="legacy-open">Open old address</Button>
+      ) : !state.legacySeparatePin ? (
+        <Button name="legacy-open">Open old address (different PIN)</Button>
+      ) : null}
     </Section>
   );
 }
