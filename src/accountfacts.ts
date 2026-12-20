@@ -1,4 +1,5 @@
 import { keccak_256 } from '@noble/hashes/sha3';
+import { requireHexCode } from './rpcguard';
 
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils';
 
@@ -212,12 +213,12 @@ export function labelPqAccount(
  */
 export async function readPqAccountFacts(provider: Eip1193Like, account: string, options: ReadPqAccountOptions = {}): Promise<PqAccountReport> {
   const block = options.block ?? 'latest';
-  const code = String((await provider.request({ method: 'eth_getCode', params: [account, block] })) ?? '0x').toLowerCase();
+  const code = requireHexCode(await provider.request({ method: 'eth_getCode', params: [account, block] }));
   const delegate = parseDelegation(code);
   let implCode = code;
 
   if (delegate !== null) {
-    implCode = String((await provider.request({ method: 'eth_getCode', params: [delegate, block] })) ?? '0x').toLowerCase();
+    implCode = requireHexCode(await provider.request({ method: 'eth_getCode', params: [delegate, block] }));
   }
 
   const codeHash = implCode === '0x' ? null : toHex(keccak_256(fromHex(implCode)));
