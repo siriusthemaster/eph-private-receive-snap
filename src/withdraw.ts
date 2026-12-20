@@ -241,7 +241,8 @@ export const H5_UNKNOWN =
 export function fundingTransferFound(values: readonly bigint[], balance: bigint | null | undefined): boolean {
   const max = values.reduce((m, v) => (v > m ? v : m), 0n);
   if (max <= 0n) return false;
-  if (balance === null || balance === undefined || balance <= 0n) return true;
+  if (balance === null || balance === undefined) return true;
+  if (balance <= 0n) return false;
   return max * 2n >= balance;
 }
 

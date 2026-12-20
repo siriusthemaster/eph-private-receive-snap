@@ -704,7 +704,11 @@ async function scanChain(sets: { gen: 2 | 3; keys: Keys }[], c: ChainCfg): Promi
       error = isRateLimit(e) ? `${c.name} RPC is rate limiting. Progress is kept, press Scan again in a minute.` : `${c.name}: ${safeMessage(e)}`;
       break;
     }
-    for (const log of logs ?? []) {
+    if (!Array.isArray(logs)) {
+      error = `${c.name}: eth_getLogs returned no list`;
+      break;
+    }
+    for (const log of logs) {
       const a = decodeAnnouncementLog(log);
       if (!a) continue;
       checked += 1;
@@ -782,8 +786,12 @@ async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): 
       error = isRateLimit(e) ? `${c.name} RPC is rate limiting. Progress is kept, press Scan again in a minute.` : `${c.name}: ${safeMessage(e)}`;
       break;
     }
+    if (!Array.isArray(logs)) {
+      error = `${c.name}: eth_getLogs returned no list`;
+      break;
+    }
     for (const [i, set] of sets.entries()) {
-      const r = scanPq(set.k, logs ?? []);
+      const r = scanPq(set.k, logs);
       if (i === 0) checked += r.checked;
       for (const m of r.found) {
         const known = state.found.find((f) => sameFound(f, c.id, m.stealthAddress));
@@ -915,7 +923,11 @@ async function scanBackCursor(
       error = isRateLimit(e) ? `${c.name} RPC is rate limiting. Progress is kept, press Scan further back again in a minute.` : `${c.name}: ${safeMessage(e)}`;
       break;
     }
-    checked += onLogs(logs ?? []);
+    if (!Array.isArray(logs)) {
+      error = `${c.name}: eth_getLogs returned no list`;
+      break;
+    }
+    checked += onLogs(logs);
     oldest = from;
     cur.oldest = from;
     chunks += 1;
@@ -1250,7 +1262,7 @@ async function logsPaged(c: ChainCfg, filter: { address: string; topics: (string
     const hi = Math.min(to, lo + span - 1);
     let logs: any[];
     try {
-      logs = (await rpc('eth_getLogs', [{ ...filter, fromBlock: `0x${lo.toString(16)}`, toBlock: `0x${hi.toString(16)}` }])) ?? [];
+      logs = await rpc('eth_getLogs', [{ ...filter, fromBlock: `0x${lo.toString(16)}`, toBlock: `0x${hi.toString(16)}` }]);
     } catch (e) {
       if (isRangeError(e) && span > MIN_LOG_RANGE) {
         span = Math.max(MIN_LOG_RANGE, Math.floor(span / 2));
@@ -1271,7 +1283,7 @@ async function logsPaged(c: ChainCfg, filter: { address: string; topics: (string
  * Token payments: the token's Transfer logs to the address. ETH: the announcement transaction itself when it carried the ETH,
  * and EIP-7708 ETH transfer logs where the network has them. Every ETH transfer that is not the payment is a gas source for H5.
  */
-async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { from?: string; to?: string; value?: string } | null): Promise<FundingEvidence> {
+async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { from?: string; to?: string; value?: string } | null, tokenWithdrawal = Boolean(f.token)): Promise<FundingEvidence> {
   const addr = f.stealthAddress.toLowerCase();
   const win = paymentWindowBlocks(c);
   const lo = Math.max(0, f.blockNumber - win);
@@ -1290,9 +1302,9 @@ async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { fr
   if (announceTx && typeof announceTx.to === 'string' && announceTx.to.toLowerCase() === addr && BigInt(announceTx.value ?? '0x0') > 0n) {
     add(ev.funders, announceTx.from);
     paymentEth += BigInt(announceTx.value ?? '0x0');
-    if (!f.token) ev.funderFound = true;
+    if (!tokenWithdrawal) ev.funderFound = true;
   }
-  if (f.token) {
+  if (f.token && tokenWithdrawal) {
     try {
       const logs = await logsPaged(c, { address: f.token, topics: [TRANSFER_TOPIC, null, topicOf(addr)] }, lo, hiPay);
       const values: bigint[] = [];
@@ -1321,9 +1333,9 @@ async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { fr
       for (const e of eth) {
         const sender = e.tx ? await senderOf(e.tx) : null;
         const inWindow = e.block >= lo && e.block <= hiPay;
-        const isPayment = f.token ? paymentFunders.some((a) => a === e.from || a === sender?.toLowerCase()) : inWindow;
+        const isPayment = tokenWithdrawal ? paymentFunders.some((a) => a === e.from || a === sender?.toLowerCase()) : inWindow;
         if (isPayment) {
-          if (!f.token) {
+          if (!tokenWithdrawal) {
             ethValues.push(e.value);
             add(ev.funders, e.from);
             add(ev.funders, sender);
@@ -1334,18 +1346,18 @@ async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { fr
         }
       }
       // Dust does not count as the funding transfer (0.8.2); its sender is still listed as a funder.
-      if (!f.token && fundingTransferFound(ethValues, f.balanceWei === undefined ? null : BigInt(f.balanceWei))) ev.funderFound = true;
+      if (!tokenWithdrawal && fundingTransferFound(ethValues, f.balanceWei === undefined ? null : BigInt(f.balanceWei))) ev.funderFound = true;
       ev.gasRead = 'ok';
     } catch {
       ev.gasRead = 'failed';
-      if (!f.token) ev.fundersRead = false;
+      if (!tokenWithdrawal) ev.fundersRead = false;
     }
   }
   if (ev.gasRead === 'unavailable') {
     const bal = BigInt(f.balanceWei ?? '0');
     ev.unexplainedEth = bal > paymentEth ? bal - paymentEth : 0n;
   }
-  if (ev.gasRead === 'ok' && f.token && ev.gasFrom.length > 0) {
+  if (ev.gasRead === 'ok' && tokenWithdrawal && ev.gasFrom.length > 0) {
     try {
       const reg: string[] = [];
       for (const g of ev.gasFrom) {
@@ -1429,7 +1441,7 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
   }
   // H2 against the funder (not only the announcer) and H5 for a token withdrawal (bug bounty 9 Dec 2026).
   const head = await bestEffort(async () => Number(BigInt(await rpc('eth_blockNumber'))), f.blockNumber + PAYMENT_WINDOW);
-  const ev = await readFunding(c, f, head, announceTx);
+  const ev = await readFunding(c, f, head, announceTx, tokenWithdrawal);
   const linkedNow = await linkedWallets(state, f);
   const fc = fundingChecks({ to, tokenWithdrawal, ev, linked: linkedNow });
   // H1 against the destination: key wallet, shared wallets and registered receivers (0.8.2). Later announcers are payers too.
