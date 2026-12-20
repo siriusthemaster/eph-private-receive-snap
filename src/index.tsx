@@ -26,6 +26,7 @@ import {
   Text,
 } from '@metamask/snaps-sdk/jsx';
 
+import { requireBlockNumber, requireHexCode, requireLogsArray } from './rpcguard';
 import {
   ANNOUNCER,
   ANNOUNCEMENT_TOPIC,
@@ -598,7 +599,7 @@ export async function lookupRegistry(query: unknown, chainKey: unknown): Promise
   if (c.id === SEPOLIA.id) {
     const value = await bestEffort(async () => decodeCommitment(await ethCall(commitmentOfCall(PQ_REGISTRY, address))), null);
     if (value) {
-      const head = parseInt(await rpc('eth_blockNumber'), 16);
+      const head = requireBlockNumber(await rpc('eth_blockNumber'));
       const resolved = await bestEffort(
         () => resolveCommittedMetaAddress((a: { method: string; params?: unknown[] }) => rpc(a.method, a.params ?? []), { registry: PQ_REGISTRY, registrant: address, fromBlock: COMMITMENTS_DEPLOY_BLOCK, toBlock: head, chunk: 50_000 }),
         null,
@@ -671,7 +672,7 @@ export const DECOYS_PER_READ = 3;
 
 async function scanChain(sets: { gen: 2 | 3; keys: Keys }[], c: ChainCfg): Promise<ChainScanResult> {
   await useChain(c);
-  const head = parseInt(await rpc('eth_blockNumber'), 16);
+  const head = requireBlockNumber(await rpc('eth_blockNumber'));
   const state = await getState();
   const cur = scanCursor(state, c);
   let from = cur.lastBlock === null ? startBlock(c, head) : cur.lastBlock + 1;
@@ -683,9 +684,11 @@ async function scanChain(sets: { gen: 2 | 3; keys: Keys }[], c: ChainCfg): Promi
     const to = Math.min(head, from + span - 1);
     let logs: any[];
     try {
-      logs = await rpc('eth_getLogs', [
-        { address: ANNOUNCER, topics: [ANNOUNCEMENT_TOPIC, SCHEME_TOPIC], fromBlock: `0x${from.toString(16)}`, toBlock: `0x${to.toString(16)}` },
-      ]);
+      logs = requireLogsArray(
+        await rpc('eth_getLogs', [
+          { address: ANNOUNCER, topics: [ANNOUNCEMENT_TOPIC, SCHEME_TOPIC], fromBlock: `0x${from.toString(16)}`, toBlock: `0x${to.toString(16)}` },
+        ]),
+      );
     } catch (e) {
       if (isRangeError(e) && span > MIN_LOG_RANGE) {
         span = Math.max(MIN_LOG_RANGE, Math.floor(span / 2));
@@ -695,7 +698,7 @@ async function scanChain(sets: { gen: 2 | 3; keys: Keys }[], c: ChainCfg): Promi
       error = isRateLimit(e) ? `${c.name} RPC is rate limiting. Progress is kept, press Scan again in a minute.` : `${c.name}: ${safeMessage(e)}`;
       break;
     }
-    for (const log of logs ?? []) {
+    for (const log of logs) {
       const a = decodeAnnouncementLog(log);
       if (!a) continue;
       checked += 1;
@@ -748,7 +751,7 @@ export async function scan(only?: string) {
 /** Scan schemeId 3 announcements on one network (Sepolia by default). Same paging, cursor and resume rules as scheme 1. */
 async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): Promise<ChainScanResult> {
   await useChain(c);
-  const head = parseInt(await rpc('eth_blockNumber'), 16);
+  const head = requireBlockNumber(await rpc('eth_blockNumber'));
   const state = await getState();
   state.scans = state.scans ?? {};
   const key = `pq:${c.id}`;
@@ -763,7 +766,7 @@ async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): 
     const to = Math.min(head, from + span - 1);
     let logs: RawLog[];
     try {
-      logs = await rpc('eth_getLogs', [pqLogFilter(from, to)]);
+      logs = requireLogsArray(await rpc('eth_getLogs', [pqLogFilter(from, to)]));
     } catch (e) {
       if (isRangeError(e) && span > MIN_LOG_RANGE) {
         span = Math.max(MIN_LOG_RANGE, Math.floor(span / 2));
@@ -774,7 +777,7 @@ async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): 
       break;
     }
     for (const [i, set] of sets.entries()) {
-      const r = scanPq(set.k, logs ?? []);
+      const r = scanPq(set.k, logs);
       if (i === 0) checked += r.checked;
       for (const m of r.found) {
         if (state.found.some((f) => sameFound(f, c.id, m.stealthAddress))) continue;
@@ -892,7 +895,7 @@ async function scanBackCursor(
     const from = Math.max(limit, oldest - span);
     let logs: any[];
     try {
-      logs = await rpc('eth_getLogs', [filter(from, to)]);
+      logs = requireLogsArray(await rpc('eth_getLogs', [filter(from, to)]));
     } catch (e) {
       if (isRangeError(e) && span > MIN_LOG_RANGE) {
         span = Math.max(MIN_LOG_RANGE, Math.floor(span / 2));
@@ -902,7 +905,7 @@ async function scanBackCursor(
       error = isRateLimit(e) ? `${c.name} RPC is rate limiting. Progress is kept, press Scan further back again in a minute.` : `${c.name}: ${safeMessage(e)}`;
       break;
     }
-    checked += onLogs(logs ?? []);
+    checked += onLogs(logs);
     oldest = from;
     cur.oldest = from;
     chunks += 1;
@@ -1226,7 +1229,7 @@ async function logsPaged(c: ChainCfg, filter: { address: string; topics: (string
     const hi = Math.min(to, lo + span - 1);
     let logs: any[];
     try {
-      logs = (await rpc('eth_getLogs', [{ ...filter, fromBlock: `0x${lo.toString(16)}`, toBlock: `0x${hi.toString(16)}` }])) ?? [];
+      logs = requireLogsArray(await rpc('eth_getLogs', [{ ...filter, fromBlock: `0x${lo.toString(16)}`, toBlock: `0x${hi.toString(16)}` }]));
     } catch (e) {
       if (isRangeError(e) && span > MIN_LOG_RANGE) {
         span = Math.max(MIN_LOG_RANGE, Math.floor(span / 2));
@@ -1369,7 +1372,7 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
     receivedSecondsAgo,
   });
   // EIP-7702 address poisoning: a look-alike that delegates to a known poisoning contract (0xef0100 || delegate).
-  const toCode = await bestEffort(async () => String((await rpc('eth_getCode', [to, 'latest'])) ?? '0x'), null as string | null);
+  const toCode = await bestEffort(async () => requireHexCode(await rpc('eth_getCode', [to, 'latest'])), null as string | null);
   if (classifyRecipientCode(to, toCode).knownPoisoning) {
     checks.unshift({ level: 'warn', code: 'P1', text: POISONING_WARNING });
   }
