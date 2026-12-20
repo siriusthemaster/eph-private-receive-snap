@@ -117,6 +117,7 @@ async function sepoliaTokenSnap(sim: Sim) {
   });
   const home = await snap.onHomePage();
   await home.getInterface().clickElement('pq-scan');
+  await home.getInterface().clickElement('pq-scan');
   return { home, sent, stealth };
 }
 
