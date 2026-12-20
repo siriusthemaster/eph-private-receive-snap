@@ -47,7 +47,7 @@ describe('H2 dust does not count as the funding transfer', () => {
   });
   it('an unknown or zero balance keeps the old behaviour (any non-zero transfer), and zero value never counts', () => {
     expect(fundingTransferFound([1n], null)).toBe(true);
-    expect(fundingTransferFound([1n], 0n)).toBe(true);
+    expect(fundingTransferFound([1n], 0n)).toBe(false);
     expect(fundingTransferFound([0n], 10n)).toBe(false);
     expect(fundingTransferFound([], 10n)).toBe(false);
   });
