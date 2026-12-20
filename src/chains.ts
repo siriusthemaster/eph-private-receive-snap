@@ -34,6 +34,9 @@ export type ChainCfg = {
   knownTokens: Record<string, TokenInfo>;
 };
 
+/** Inclusive eth_getLogs block-range ceiling (safely under Alchemy PAYG's 10,000-block cap). */
+export const MAX_LOG_RANGE = 9_999;
+
 export const CHAINS: readonly ChainCfg[] = Object.freeze([
   {
     key: 'eth', id: 1, hex: '0x1', name: 'Ethereum', explorer: 'https://etherscan.io', explorerName: 'Etherscan',
@@ -48,12 +51,12 @@ export const CHAINS: readonly ChainCfg[] = Object.freeze([
   {
     // Arbitrum Orbit chain (ArbSys and ArbGasInfo precompiles answer), ETH for gas. First Announcement at block 16,159,684.
     key: 'rh', id: 4663, hex: '0x1237', name: 'Robinhood Chain', explorer: 'https://robinhoodchain.blockscout.com', explorerName: 'Blockscout',
-    logRange: 10_000_000, lookback: 0, fromBlock: 16_159_000, pauseMs: 300, fee: 'arbitrum',
+    logRange: MAX_LOG_RANGE, lookback: 0, fromBlock: 16_159_000, pauseMs: 300, fee: 'arbitrum',
     knownTokens: {},
   },
   {
     key: 'arb', id: 42161, hex: '0xa4b1', name: 'Arbitrum One', explorer: 'https://arbiscan.io', explorerName: 'Arbiscan',
-    logRange: 1_000_000, lookback: 14 * 345_600, fromBlock: null, pauseMs: 0, fee: 'arbitrum',
+    logRange: MAX_LOG_RANGE, lookback: 14 * 345_600, fromBlock: null, pauseMs: 0, fee: 'arbitrum',
     knownTokens: {
       '0xaf88d065e77c8cc2239327c5edb3a432268e5831': { symbol: 'USDC', decimals: 6 },
       '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9': { symbol: 'USDT0', decimals: 6 },
@@ -61,7 +64,7 @@ export const CHAINS: readonly ChainCfg[] = Object.freeze([
   },
   {
     key: 'base', id: 8453, hex: '0x2105', name: 'Base', explorer: 'https://basescan.org', explorerName: 'Basescan',
-    logRange: 50_000, lookback: 14 * 43_200, fromBlock: null, pauseMs: 0, fee: 'op',
+    logRange: MAX_LOG_RANGE, lookback: 14 * 43_200, fromBlock: null, pauseMs: 0, fee: 'op',
     knownTokens: {
       '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913': { symbol: 'USDC', decimals: 6 },
     },
@@ -76,7 +79,7 @@ export const DEFAULT_CHAIN = CHAINS[0] as ChainCfg;
  */
 export const SEPOLIA: ChainCfg = Object.freeze({
   key: 'sepolia', id: 11155111, hex: '0xaa36a7', name: 'Sepolia', explorer: 'https://sepolia.etherscan.io', explorerName: 'Etherscan',
-  logRange: 50_000, lookback: 30 * 7_200, fromBlock: null, pauseMs: 0, fee: 'l1', stateGas: true,
+  logRange: MAX_LOG_RANGE, lookback: 30 * 7_200, fromBlock: null, pauseMs: 0, fee: 'l1', stateGas: true,
   ethTransferLogsFrom: 11_856_337, // Glamsterdam on Sepolia, 6 Oct 2026 (EIP-7773)
   knownTokens: {},
 }) as ChainCfg;

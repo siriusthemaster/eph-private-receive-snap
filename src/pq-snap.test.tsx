@@ -129,6 +129,7 @@ describe('scheme 3 on the home page', () => {
     const theirs = pqLogFor(STRANGER.metaAddress, 10n ** 14n, SEP_HEAD - 400);
     const { home, calls, chain } = await unlocked([mine.log, theirs.log], { [mine.p.stealthAddress.toLowerCase()]: 10n ** 14n });
     await home.getInterface().clickElement('pq-scan');
+    await home.getInterface().clickElement('pq-scan');
     const ui = home.getInterface();
     const body = text(ui.content);
     expect(body).toContain('sepolia (scheme 3): checked 2 announcements');
@@ -150,6 +151,7 @@ describe('scheme 3 on the home page', () => {
     const mine = pqLogFor(PQ.metaAddress, 10n ** 14n, SEP_HEAD - 500);
     const { home, calls } = await unlocked([mine.log], { [mine.p.stealthAddress.toLowerCase()]: 10n ** 14n });
     await home.getInterface().clickElement('pq-scan');
+    await home.getInterface().clickElement('pq-scan');
     const n = calls.filter((c) => c.method === 'eth_getLogs').length;
     await home.getInterface().clickElement('pq-scan');
     const after = calls.filter((c) => c.method === 'eth_getLogs').slice(n);
@@ -160,6 +162,7 @@ describe('scheme 3 on the home page', () => {
   it('withdraws a scheme 3 payment: key derived in the snap, signed for Sepolia (11155111) by the one-time address', async () => {
     const mine = pqLogFor(PQ.metaAddress, 10n ** 15n, SEP_HEAD - 500);
     const { home, sent } = await unlocked([mine.log], { [mine.p.stealthAddress.toLowerCase()]: 10n ** 15n });
+    await home.getInterface().clickElement('pq-scan');
     await home.getInterface().clickElement('pq-scan');
     await home.getInterface().clickElement('wd-0');
     const ui = home.getInterface();
@@ -185,6 +188,7 @@ describe('scheme 3 on the home page', () => {
   it('Sepolia withdrawal without a gas estimate uses the 210000 fallback and still sends', async () => {
     const mine = pqLogFor(PQ.metaAddress, 10n ** 15n, SEP_HEAD - 500);
     const { home, sent } = await unlocked([mine.log], { [mine.p.stealthAddress.toLowerCase()]: 10n ** 15n }, 'fail');
+    await home.getInterface().clickElement('pq-scan');
     await home.getInterface().clickElement('pq-scan');
     await home.getInterface().clickElement('wd-0');
     const ui = home.getInterface();

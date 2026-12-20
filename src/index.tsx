@@ -78,7 +78,7 @@ import {
 } from './withdraw';
 import type { Check, FundingEvidence, Linked } from './withdraw';
 import { noteDuplicate, promoteFundedToken } from './announcements';
-import { CHAINS, DEFAULT_CHAIN, MIN_LOG_RANGE, PQ_CHAINS, SEPOLIA, chainById, chainByKey, chainOf, isRangeError, isRateLimit, paymentWindowBlocks, startBlock, txUrl } from './chains';
+import { CHAINS, DEFAULT_CHAIN, MAX_LOG_RANGE, MIN_LOG_RANGE, PQ_CHAINS, SEPOLIA, chainById, chainByKey, chainOf, isRangeError, isRateLimit, paymentWindowBlocks, startBlock, txUrl } from './chains';
 import { CLASSICAL_ONLY_NOTE, PQ_SCHEME_ID, pqKeysFromMaster, pqLogFilter, pqMasterFromSignatureAndPin, pqStealthPrivateKey, scanPq } from './pq';
 import { pqWithdrawLabel, type PqReceiveLabel } from './pqlabel';
 import type { RawLog, SnapPqKeys } from './pq';
@@ -609,7 +609,7 @@ export async function lookupRegistry(query: unknown, chainKey: unknown): Promise
     if (value) {
       const head = parseInt(await rpc('eth_blockNumber'), 16);
       const resolved = await bestEffort(
-        () => resolveCommittedMetaAddress((a: { method: string; params?: unknown[] }) => rpc(a.method, a.params ?? []), { registry: PQ_REGISTRY, registrant: address, fromBlock: COMMITMENTS_DEPLOY_BLOCK, toBlock: head, chunk: 50_000 }),
+        () => resolveCommittedMetaAddress((a: { method: string; params?: unknown[] }) => rpc(a.method, a.params ?? []), { registry: PQ_REGISTRY, registrant: address, fromBlock: COMMITMENTS_DEPLOY_BLOCK, toBlock: head, chunk: MAX_LOG_RANGE }),
         null,
       );
       out.commitment = resolved
@@ -684,7 +684,7 @@ async function scanChain(sets: { gen: 2 | 3; keys: Keys }[], c: ChainCfg): Promi
   const state = await getState();
   const cur = scanCursor(state, c);
   let from = cur.lastBlock === null ? startBlock(c, head) : cur.lastBlock + 1;
-  let span = Math.max(MIN_LOG_RANGE, Math.min(cur.span ?? c.logRange, c.logRange));
+  let span = Math.max(MIN_LOG_RANGE, Math.min(cur.span ?? c.logRange, c.logRange, MAX_LOG_RANGE));
   let chunks = 0;
   let checked = 0;
   let error: string | undefined;
@@ -763,7 +763,7 @@ async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): 
   const key = `pq:${c.id}`;
   const cur = (state.scans[key] = state.scans[key] ?? { lastBlock: null }) as ChainScan;
   let from = cur.lastBlock === null ? startBlock(c, head) : cur.lastBlock + 1;
-  let span = Math.max(MIN_LOG_RANGE, Math.min(cur.span ?? c.logRange, c.logRange));
+  let span = Math.max(MIN_LOG_RANGE, Math.min(cur.span ?? c.logRange, c.logRange, MAX_LOG_RANGE));
   let chunks = 0;
   let checked = 0;
   let added = 0;
@@ -894,7 +894,7 @@ async function scanBackCursor(
     // Nothing scanned yet on this network: a normal scan covers the first window.
     return { chain: label, checked: 0, upToBlock: cur.lastBlock, head: null, done: false, oldest: null, floor, back: true, error: `${label}: nothing scanned yet, press Scan first.` };
   }
-  let span = Math.max(MIN_LOG_RANGE, Math.min(cur.span ?? c.logRange, c.logRange));
+  let span = Math.max(MIN_LOG_RANGE, Math.min(cur.span ?? c.logRange, c.logRange, MAX_LOG_RANGE));
   let chunks = 0;
   let checked = 0;
   let error: string | undefined;
@@ -1242,7 +1242,7 @@ const topicOf = (a: string) => `0x${a.replace(/^0x/u, '').toLowerCase().padStart
 /** eth_getLogs over [from, to] in pages of the chain's log range, halving the page when the RPC refuses the range. Throws on any other error. */
 async function logsPaged(c: ChainCfg, filter: { address: string; topics: (string | null)[] }, from: number, to: number): Promise<any[]> {
   const out: any[] = [];
-  let span = Math.max(MIN_LOG_RANGE, c.logRange);
+  let span = Math.max(MIN_LOG_RANGE, Math.min(c.logRange, MAX_LOG_RANGE));
   let pages = 0;
   let lo = from;
   while (lo <= to) {
