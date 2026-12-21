@@ -771,6 +771,7 @@ async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): 
   let chunks = 0;
   let checked = 0;
   let added = 0;
+  let updated = 0;
   let error: string | undefined;
   while (from <= head && chunks < MAX_CHUNKS_PER_SCAN) {
     const to = Math.min(head, from + span - 1);
@@ -792,7 +793,7 @@ async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): 
       for (const m of r.found) {
         const known = state.found.find((f) => sameFound(f, c.id, m.stealthAddress));
         if (known) {
-          noteDuplicate(known, m.token, m.caller);
+          if (noteDuplicate(known, m.token, m.caller)) updated += 1;
           continue;
         }
         added += 1;
@@ -807,7 +808,7 @@ async function scanPqChain(sets: { gen: 2 | 3; k: SnapPqKeys }[], c: ChainCfg): 
   }
   // 0.8.0: the hybrid Scan runs scheme 1 first, which already refreshed the balances on this network. Read them again only when
   // scheme 3 found something new, so one press does not double the balance reads (and the decoy reads).
-  if (added > 0) await refreshMany(state, c, state.found.filter((f) => chainOf(f).id === c.id));
+  if (added > 0 || updated > 0) await refreshMany(state, c, state.found.filter((f) => chainOf(f).id === c.id));
   await setState(state);
   return { chain: `${c.name} (scheme 3)`, checked, upToBlock: cur.lastBlock, head, done: (cur.lastBlock ?? -1) >= head, error, oldest: oldestScanned(cur, c), floor: scanFloor(c) };
 }
@@ -1058,8 +1059,9 @@ async function refreshBalances(f: Found) {
   const c = chainOf(f);
   f.balanceWei = await bestEffort(async () => BigInt(await rpc('eth_getBalance', [f.stealthAddress, 'latest'])).toString(), f.balanceWei);
   // 0.8.3 (C-036): prefer a candidate token with a real Transfer log into the one-time address over a lying balanceOf.
-  const loWin = Math.max(0, f.blockNumber - PAYMENT_WINDOW);
-  const hiWin = f.blockNumber + PAYMENT_WINDOW;
+  const win = paymentWindowBlocks(c);
+  const loWin = Math.max(0, f.blockNumber - win);
+  const hiWin = f.blockNumber + win;
   const promoted = await promoteFundedToken(
     f,
     async (tk) => bestEffort(async () => BigInt(await rpc('eth_call', [{ to: tk, data: encodeBalanceOf(f.stealthAddress) }, 'latest'])), null as bigint | null),
@@ -1113,9 +1115,9 @@ async function refreshBalances(f: Found) {
 }
 
 /** Token amount for the withdraw review. An unknown or hostile decimals() shows raw base units, never a wrong decimal point. */
-function tokenAmountText(bal: bigint, f: Found) {
-  if (f.tokenDecimals !== undefined && !isSaneDecimals(f.tokenDecimals)) return `${bal} raw units (unknown token)`;
-  return `${formatUnits(bal, f.tokenDecimals ?? 18)} ${f.tokenSymbol ?? 'tokens'}`;
+function tokenAmountText(bal: bigint, meta: { decimals?: number; symbol?: string }) {
+  if (meta.decimals !== undefined && !isSaneDecimals(meta.decimals)) return `${bal} raw units (unknown token)`;
+  return `${formatUnits(bal, meta.decimals ?? 18)} ${meta.symbol ?? 'tokens'}`;
 }
 
 const netLabel = (f: Found) => `${chainOf(f).name}${f.scheme === PQ_SCHEME_ID ? ' (scheme 3)' : ''}${(f.gen ?? 2) === 2 ? ', old address' : ''}`;
@@ -1151,7 +1153,9 @@ function withdrawUi(f: Found, p: Pending, msg?: string) {
   for (const alt of f.altTokens ?? []) {
     const info = f.altTokenBalances?.[alt.toLowerCase()];
     const sym = info?.symbol ?? 'tokens';
-    const bText = info?.balance !== undefined ? ` ${formatUnits(BigInt(info.balance), info.decimals ?? 18)}` : '';
+    const bText = info?.balance !== undefined
+      ? (info.decimals !== undefined && !isSaneDecimals(info.decimals) ? ` ${info.balance} raw` : ` ${formatUnits(BigInt(info.balance), info.decimals ?? 18)}`)
+      : '';
     options.push(<Option value={`token:${alt}`}>{`Alt:${bText} ${sym} (${alt.slice(0, 8)}…)`}</Option>);
   }
   return (
@@ -1209,6 +1213,17 @@ function reviewUi(f: Found, p: Pending) {
       <Row label="Amount">
         <Text>{r.amountText}</Text>
       </Row>
+      {r.kind === 'token' ? (
+        <Row label="Token contract">
+          <Address address={r.txTo as `0x${string}`} />
+        </Row>
+      ) : null}
+      {(f.altTokens && f.altTokens.length > 0) ? (
+        <Banner title="Multiple tokens announced for this address" severity="warning">
+          <Text>{`Selected contract: ${r.kind === 'token' ? r.txTo : 'ETH'}. Other announced token contracts: ${f.altTokens.join(', ')}.`}
+          </Text>
+        </Banner>
+      ) : null}
       <Row label="Network fee (max)">
         <Text>{formatEth(r.fee)}</Text>
       </Row>
@@ -1276,7 +1291,6 @@ async function l1FeeReserve(c: ChainCfg, data: string) {
 }
 
 /** Blocks around a payment that can hold the transfer that paid it in (a day either side, as the leak scanner method). */
-const PAYMENT_WINDOW = 7_200; // Ethereum default only; readFunding uses paymentWindowBlocks(chain)
 /** Most eth_getLogs pages one funding read may take before it gives up (and the check blocks). */
 const FUNDING_MAX_PAGES = 200;
 
@@ -1314,12 +1328,15 @@ async function logsPaged(c: ChainCfg, filter: { address: string; topics: (string
  * Token payments: the token's Transfer logs to the address. ETH: the announcement transaction itself when it carried the ETH,
  * and EIP-7708 ETH transfer logs where the network has them. Every ETH transfer that is not the payment is a gas source for H5.
  */
-async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { from?: string; to?: string; value?: string } | null): Promise<FundingEvidence> {
+async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { from?: string; to?: string; value?: string } | null, selectedToken: string | null = f.token): Promise<FundingEvidence> {
   const addr = f.stealthAddress.toLowerCase();
   const win = paymentWindowBlocks(c);
   const lo = Math.max(0, f.blockNumber - win);
   const hiPay = Math.min(head, f.blockNumber + win);
   const ev: FundingEvidence = { funders: [], fundersRead: true, funderFound: false, gasFrom: [], gasRead: 'unavailable', registeredGasFrom: [] };
+  // Separate list for H5 ETH gas-payment exemption: only the selected token's funders (plus direct ETH announceTx),
+  // never unrelated alternate-token contracts whose forged Transfer events could otherwise exempt a linked wallet (CWE-807).
+  const selectedFunders: string[] = [];
   const add = (list: string[], a: unknown) => {
     if (typeof a === 'string' && isAddress(a) && !list.some((x) => x.toLowerCase() === a.toLowerCase())) list.push(a.toLowerCase());
   };
@@ -1332,12 +1349,14 @@ async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { fr
   // The announcement transaction paid the ETH in directly.
   if (announceTx && typeof announceTx.to === 'string' && announceTx.to.toLowerCase() === addr && BigInt(announceTx.value ?? '0x0') > 0n) {
     add(ev.funders, announceTx.from);
+    add(selectedFunders, announceTx.from);
     paymentEth += BigInt(announceTx.value ?? '0x0');
     if (!f.token) ev.funderFound = true;
   }
-    const candidateTokens = allCandidateTokens(f);
+  const candidateTokens = allCandidateTokens(f);
   if (candidateTokens.length > 0) {
     for (const tk of candidateTokens) {
+      const isSelected = Boolean(selectedToken && tk.toLowerCase() === selectedToken.toLowerCase());
       try {
         const logs = await logsPaged(c, { address: tk, topics: [TRANSFER_TOPIC, null, topicOf(addr)] }, lo, hiPay);
         const values: bigint[] = [];
@@ -1346,7 +1365,12 @@ async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { fr
           if (!t) continue;
           values.push(t.value);
           add(ev.funders, t.from);
-          if (t.tx) add(ev.funders, await senderOf(t.tx));
+          const txFrom = t.tx ? await senderOf(t.tx) : null;
+          if (txFrom) add(ev.funders, txFrom);
+          if (isSelected) {
+            add(selectedFunders, t.from);
+            if (txFrom) add(selectedFunders, txFrom);
+          }
         }
         // Dust does not count as the funding transfer (0.8.2). Its sender is still a funder: sending back to it stays blocked.
         const tkBalStr = f.token && tk.toLowerCase() === f.token.toLowerCase()
@@ -1366,8 +1390,8 @@ async function readFunding(c: ChainCfg, f: Found, head: number, announceTx: { fr
       const logs = await logsPaged(c, { address: SYSTEM_ADDRESS, topics: [TRANSFER_TOPIC, null, topicOf(addr)] }, Math.max(lo, logsFrom), head);
       const eth = logs.map((l) => parseEthTransferLog(l)).filter((x): x is NonNullable<typeof x> => x !== null);
       // ETH payment: the ETH in the payment window is the payment, so its senders are funders (relayer announces, sender pays).
-      // Token payment: ETH the token's own funders sent is gas the payer included, not a top-up; any other ETH is a gas source.
-      const paymentFunders = [...ev.funders];
+      // Token payment: ETH the selected token's own funders sent is gas the payer included, not a top-up; any other ETH is a gas source.
+      const paymentFunders = [...selectedFunders];
       const ethValues: bigint[] = [];
       for (const e of eth) {
         const sender = e.tx ? await senderOf(e.tx) : null;
@@ -1459,8 +1483,8 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
   }
   // E1: the token's permit is checked with ecrecover only, so a permit-based (gasless or relayed) spend from
   // this one-time address stops working once its ECDSA key is retired (EIP-7851 / EIP-8151). Never blocks.
-  if (tokenWithdrawal && f.token) {
-    const token = f.token;
+  if (selectedToken) {
+    const token = selectedToken;
     const path = await bestEffort(async () => {
       const code = String((await rpc('eth_getCode', [token, 'latest'])) ?? '0x');
       const slot = await bestEffort(async () => String((await rpc('eth_getStorageAt', [token, EIP1967_IMPL_SLOT, 'latest'])) ?? '0x'), null as string | null);
@@ -1481,8 +1505,8 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
     checks.unshift({ level: 'block', code: 'H2', text: 'This is the wallet that sent the payment. Sending back links the payment to you.' });
   }
   // H2 against the funder (not only the announcer) and H5 for a token withdrawal (bug bounty 9 Dec 2026).
-  const head = await bestEffort(async () => Number(BigInt(await rpc('eth_blockNumber'))), f.blockNumber + PAYMENT_WINDOW);
-  const ev = await readFunding(c, f, head, announceTx);
+  const head = await bestEffort(async () => Number(BigInt(await rpc('eth_blockNumber'))), f.blockNumber + paymentWindowBlocks(c));
+  const ev = await readFunding(c, f, head, announceTx, selectedToken);
   const linkedNow = await linkedWallets(state, f);
   const fc = fundingChecks({ to, tokenWithdrawal, ev, linked: linkedNow });
   // H1 against the destination: key wallet, shared wallets and registered receivers (0.8.2). Later announcers are payers too.
@@ -1517,7 +1541,8 @@ async function buildReview(state: State, f: Found, p: Pending): Promise<string |
     const plan = planToken(token, to, bal, eth, gasPrice, gasLimit, l1);
     if (!plan.ok) return plan.needWei ? `${plan.reason} Needed: ${formatEth(plan.needWei)}.` : plan.reason;
     if (plan.kind !== 'token') return 'Unexpected plan.';
-    p.review = { ...common, kind: 'token', txTo: plan.txTo, value: '0', data: plan.data, gasLimit: plan.gasLimit.toString(), fee: plan.fee.toString(), l1Fee: l1 ? l1.toString() : undefined, amountText: tokenAmountText(bal, f), pqLabel };
+    const meta = isAlt ? { decimals: altInfo?.decimals, symbol: altInfo?.symbol } : { decimals: f.tokenDecimals, symbol: f.tokenSymbol };
+    p.review = { ...common, kind: 'token', txTo: plan.txTo, value: '0', data: plan.data, gasLimit: plan.gasLimit.toString(), fee: plan.fee.toString(), l1Fee: l1 ? l1.toString() : undefined, amountText: tokenAmountText(bal, meta), pqLabel };
     return null;
   }
   let gasLimit: bigint | null;

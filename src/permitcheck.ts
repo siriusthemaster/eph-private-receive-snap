@@ -17,17 +17,28 @@ export const EIP1967_IMPL_SLOT = '0x360894a13ba1a3210667c828492db98dca3e2076cc37
 
 export type PermitPath = 'no-permit' | 'ecrecover-only' | 'erc1271-capable' | 'unknown';
 
-const hasPush4 = (code: string, sel: string) => code.includes(`63${sel}`);
+/** Walks EVM instruction boundaries, skips PUSH operands, and matches only actual PUSH4 (0x63) opcodes. */
+function hasPush4(code: string, sel: string): boolean {
+  const hex = code.startsWith('0x') ? code.slice(2) : code;
+  for (let i = 0; i + 2 <= hex.length; ) {
+    const op = parseInt(hex.slice(i, i + 2), 16);
+    if (op === 0x63 && i + 10 <= hex.length && hex.slice(i + 2, i + 10) === sel) return true;
+    if (op >= 0x60 && op <= 0x7f) i += 2 * (1 + (op - 0x5f));
+    else i += 2;
+  }
+  return false;
+}
 
 /** Classifies a token's permit verification from its runtime code (or its implementation's, for a proxy). */
 export function permitPath(tokenCode: string | null | undefined, implementationCode?: string | null): PermitPath {
   const own = String(tokenCode ?? '').toLowerCase();
   if (!/^0x[0-9a-f]*$/u.test(own) || own.length <= 2 || own.startsWith('0xef01')) return 'unknown';
-  const impl = String(implementationCode ?? '').toLowerCase();
-  const code = /^0x[0-9a-f]{2,}$/u.test(impl) && !impl.startsWith('0xef01') ? `${own}${impl.slice(2)}` : own;
-  const permit = hasPush4(code, SEL_PERMIT_2612) || hasPush4(code, SEL_PERMIT_DAI) || hasPush4(code, SEL_PERMIT_BYTES);
+  const implRaw = String(implementationCode ?? '').toLowerCase();
+  const impl = /^0x[0-9a-f]{2,}$/u.test(implRaw) && !implRaw.startsWith('0xef01') ? implRaw : null;
+  const hasAny = (sel: string) => hasPush4(own, sel) || (impl !== null && hasPush4(impl, sel));
+  const permit = hasAny(SEL_PERMIT_2612) || hasAny(SEL_PERMIT_DAI) || hasAny(SEL_PERMIT_BYTES);
   if (!permit) return implementationCode === undefined && own.length < 2 + 2 * 200 ? 'unknown' : 'no-permit';
-  return hasPush4(code, SEL_IS_VALID_SIGNATURE) ? 'erc1271-capable' : 'ecrecover-only';
+  return hasAny(SEL_IS_VALID_SIGNATURE) ? 'erc1271-capable' : 'ecrecover-only';
 }
 
 /** Implementation address from an EIP-1967 slot word, or null. */
