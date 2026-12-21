@@ -20,8 +20,10 @@
     "build": "mm-snap build",
     "serve": "mm-snap serve",
     "start": "mm-snap watch",
+    "pretest": "mm-snap build",
     "test": "jest && node --test test-node/tx-viem.test.mjs test-node/sigkeys-viem.test.mjs test-node/pq-e2e.test.mjs test-node/registry-live.test.mjs test-node/pq-demo-live.test.mjs",
     "test:node": "node --test test-node/tx-viem.test.mjs test-node/sigkeys-viem.test.mjs test-node/pq-e2e.test.mjs test-node/registry-live.test.mjs test-node/pq-demo-live.test.mjs",
+    "test:offline": "SKIP_LIVE=1 npm test",
     "test:e2e": "node --test test-node/pq-e2e.test.mjs test-node/registry-live.test.mjs test-node/pq-demo-live.test.mjs",
     "prepublishOnly": "npm run typecheck && mm-snap build && mm-snap manifest && npm test && npm run verify:bundle",
     "lint:manifest": "mm-snap manifest",
@@ -42,7 +44,7 @@
     "@metamask/snaps-sdk": "12.1.0",
     "@noble/curves": "^1.9.7",
     "@noble/hashes": "^1.8.0",
-    "@noble/post-quantum": "^0.5.4"
+    "@noble/post-quantum": "0.8.0"
   },
   "devDependencies": {
     "@babel/core": "^7.29.13",

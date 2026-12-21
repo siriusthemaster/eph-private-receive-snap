@@ -78,6 +78,7 @@ async function setup(opts: { token?: boolean; ethWei: bigint; tokenUnits?: bigin
       case 'eth_maxPriorityFeePerGas': return '0x3b9aca00'; // 1 gwei
       case 'eth_getTransactionByHash': return { from: PAYER };
       case 'eth_getCode': return opts.code ? opts.code(String(req.params[0])) : '0x';
+      case 'eth_getStorageAt': return `0x${'0'.repeat(64)}`; // empty slot (not a proxy); unmocked methods go to a public RPC
       case 'eth_estimateGas': {
         const call = req.params?.[0] || {};
         // Token transfers keep the 65000 mock; a plain ETH transfer uses 21000 unless the test overrides ethEstimate (e.g. 204600 after Glamsterdam).
