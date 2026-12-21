@@ -3,7 +3,16 @@
 All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.8.2] - 2026-12-16
+
+### Added
+- E1 permit detector: before a token withdrawal, the review reads the token's runtime code (and the implementation code of an EIP-1967 proxy) and warns when the token checks permits with ecrecover only and has no ERC-1271 isValidSignature. Once the one-time address retires its ECDSA key (EIP-7851, with EIP-8151), no permit for that token can be signed for it, so a permit-based gasless or relayed withdrawal stops working, while a direct transfer still works. The check is a bytecode heuristic and informational only: it never blocks, and a failed read shows nothing.
+
+### Fixed
+- H2 funding search window: it was a fixed 7,200 blocks either side of the announcement, which is a day on Ethereum but 4 hours on Base and 30 minutes on Arbitrum One. It is now about one day on every network, so a payer whose transfer lands late is still found and the hard block no longer downgrades to a warning. Reported by 0xbrian111.
+- H2 dust: any token or ETH transfer into the one-time address used to count as the funding transfer. A transfer of 1 wei no longer does: the payment must be at least half of what the address holds. The sender of a dust transfer is still listed as a funder, so sending back to it stays blocked. Reported by 0xbrian111.
+- H1 against the destination: withdrawing to the key wallet, to a wallet shared with the snap, or to an address that registered stealth keys in the ERC-6538 registry (scheme 1 or 3) is now blocked, not only warned about. If the registry cannot be read, it warns. (Report of 15 Dec 2026.)
+- Later announcements for the same one-time address: the Announcer is permissionless, so a front-run announcement used to win and the real one was dropped. A later announcement now fills a missing token, other tokens and callers it names are kept, a candidate token that holds a balance replaces a primary token that holds none, and a later caller counts as a payer for H2. Limit: the snap still shows one token per address, and an announcement with a view tag only carries no token (ETH only), as the ERC-5564 metadata format says. (Report of 15 Dec 2026.)
 
 ## [0.8.1] - 2026-12-11
 

@@ -64,6 +64,7 @@ function ethWorld(snap: any, logs: any[], balances: Record<string, bigint>) {
       case 'eth_maxPriorityFeePerGas': return '0x3b9aca00';
       case 'eth_getTransactionByHash': return { from: PAYER };
       case 'eth_getCode': return '0x';
+      case 'eth_call': return '0x' + '20'.padStart(64, '0') + '0'.repeat(64); // ERC-6538 registry: nothing registered (0.8.2 H1 destination check)
       case 'eth_getTransactionCount': return '0x0';
       case 'eth_estimateGas': return '0x5208';
       case 'eth_sendRawTransaction': sent.push(req.params[0]); return `0x${bytesToHex(keccak_256(hexToBytes(String(req.params[0]).slice(2))))}`;

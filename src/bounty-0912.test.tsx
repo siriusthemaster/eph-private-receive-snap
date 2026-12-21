@@ -258,7 +258,7 @@ describe('bounty 9 Dec: pure checks', () => {
     const l = { address: SYSTEM_ADDRESS, topics: [TRANSFER_TOPIC, topic(FRESH), topic(DEST)], data: `0x${word(5n)}`, blockNumber: '0x10', transactionHash: '0xAB' };
     expect(parseEthTransferLog(l)).toEqual({ from: FRESH, value: 5n, block: 16, tx: '0xab' });
     expect(parseEthTransferLog({ ...l, address: TOKEN })).toBeNull();
-    expect(parseTokenTransferLog({ ...l, address: TOKEN }, TOKEN, DEST)).toEqual({ from: FRESH, tx: '0xab' });
+    expect(parseTokenTransferLog({ ...l, address: TOKEN }, TOKEN, DEST)).toMatchObject({ from: FRESH, tx: '0xab' });
     expect(parseTokenTransferLog({ ...l, address: FRESH }, TOKEN, DEST)).toBeNull();
   });
 });

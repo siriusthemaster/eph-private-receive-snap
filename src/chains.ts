@@ -87,6 +87,15 @@ export const SEPOLIA: ChainCfg = Object.freeze({
 export const PQ_CHAINS: readonly ChainCfg[] = Object.freeze([...CHAINS, SEPOLIA]);
 export const MIN_LOG_RANGE = 500;
 
+/**
+ * Blocks in about one day, per network. The H2/H5 funding search looks this far either side of an announcement. A fixed 7,200
+ * blocks is a day on Ethereum but only 4 hours on Base and 30 minutes on Arbitrum (report 0xbrian111, 15 Dec 2026).
+ */
+export const BLOCKS_PER_DAY: Readonly<Record<string, number>> = Object.freeze({ eth: 7_200, sepolia: 7_200, base: 43_200, arb: 345_600, rh: 345_600 });
+export function paymentWindowBlocks(c: { key: string }): number {
+  return BLOCKS_PER_DAY[c.key] ?? 7_200;
+}
+
 export function chainById(id: number | bigint | null | undefined): ChainCfg | undefined {
   if (id === null || id === undefined) return undefined;
   return [...CHAINS, ...PQ_CHAINS].find((c) => BigInt(c.id) === BigInt(id));

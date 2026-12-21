@@ -205,6 +205,24 @@ export type FundingEvidence = {
 
 /** A wallet tied to the user, and why. */
 export type Linked = { address: string; why: string };
+export const WHY_KEY_WALLET = 'your key wallet';
+export const WHY_SHARED_WALLET = 'a wallet you shared with the snap';
+
+export const H1_KEY_WALLET = 'This is your key wallet or a wallet you shared with the snap. Withdrawing there links this payment to you (H1).';
+export const H1_REGISTERED = 'This address has registered stealth keys in the ERC-6538 registry, so it is publicly known as yours or as a receiver (H1). Use a fresh address.';
+export const H1_REGISTRY_UNREAD = 'Could not read the ERC-6538 registry for this address, so the snap cannot tell whether it is a known receiver (H1). Check it yourself.';
+
+/**
+ * H1 against the destination (0.8.2, report saepulambri, 15 Dec 2026): the key wallet and any wallet shared with the snap block,
+ * and so does an address that registered stealth keys. An unreadable registry only warns.
+ */
+export function destinationLinkChecks(p: { to: string; linked: Linked[]; registered: boolean | null }): Check[] {
+  const out: Check[] = [];
+  if (p.linked.some((l) => (l.why === WHY_KEY_WALLET || l.why === WHY_SHARED_WALLET) && linkedAddr(l.address, p.to))) out.push({ level: 'block', code: 'H1', text: H1_KEY_WALLET });
+  if (p.registered === true) out.push({ level: 'block', code: 'H1', text: H1_REGISTERED });
+  else if (p.registered === null) out.push({ level: 'warn', code: 'H1', text: H1_REGISTRY_UNREAD });
+  return out;
+}
 
 export const H2_FUNDER = 'This address paid this payment in (another address announced it). Sending back links the payment to you.';
 export const H2_UNREAD = 'Could not read who paid this payment in, so H2 cannot be checked. Nothing was sent, try again.';
@@ -214,6 +232,18 @@ export const H5_UNREAD = 'Could not read where the ETH for gas on this address c
 export const H5_REGISTRY_UNREAD = 'Could not read the ERC-6538 registry for the wallet that sent the ETH for gas, so H5 cannot be checked. Nothing was sent, try again.';
 export const H5_UNKNOWN =
   'This network does not log plain ETH transfers yet, so the snap cannot see where the ETH for gas on this address came from. If it came from a wallet linked to you, withdrawing the token links this payment to that wallet (H5).';
+
+/**
+ * Is one of the transfers into a one-time address plausibly the payment itself? A transfer of 1 wei (dust) must not count: it
+ * would switch off the "funder not found" warning for whoever sent it (report 0xbrian111, 15 Dec 2026). A transfer counts when it
+ * is at least half of what the address holds. With no known balance (0 or missing) any non-zero transfer counts, as before 0.8.2.
+ */
+export function fundingTransferFound(values: readonly bigint[], balance: bigint | null | undefined): boolean {
+  const max = values.reduce((m, v) => (v > m ? v : m), 0n);
+  if (max <= 0n) return false;
+  if (balance === null || balance === undefined || balance <= 0n) return true;
+  return max * 2n >= balance;
+}
 
 /**
  * H2 against the funder and H5 for a token withdrawal. `linked` are wallets tied to the user (the key wallet, wallets shared
@@ -268,5 +298,12 @@ export function parseTokenTransferLog(l: { address?: string; topics?: string[]; 
   const t = l.topics ?? [];
   if (t.length !== 3 || String(t[0]).toLowerCase() !== TRANSFER_TOPIC) return null;
   if (`0x${String(t[2]).slice(-40)}`.toLowerCase() !== to.toLowerCase()) return null;
-  return { from: `0x${String(t[1]).slice(-40).toLowerCase()}`, tx: String(l.transactionHash ?? '').toLowerCase() };
+  let value = 0n;
+  try {
+    const d = String(l.data ?? '0x');
+    value = d === '0x' ? 0n : BigInt(d);
+  } catch {
+    value = 0n;
+  }
+  return { from: `0x${String(t[1]).slice(-40).toLowerCase()}`, tx: String(l.transactionHash ?? '').toLowerCase(), value };
 }
