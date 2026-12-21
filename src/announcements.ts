@@ -41,20 +41,53 @@ export function noteDuplicate(ex: AnnLike, token: string | null | undefined, cal
   return changed;
 }
 
-/** If the primary token has no balance and a candidate token has, swap them. Returns true when the token changed. */
-export async function promoteFundedToken(ex: AnnLike, balanceOf: (token: string) => Promise<bigint | null>): Promise<boolean> {
+/** All candidate token addresses for an announcement (primary first, deduplicated). */
+export function allCandidateTokens(ex: AnnLike): string[] {
+  const out: string[] = [];
+  if (ex.token) out.push(ex.token);
+  for (const alt of ex.altTokens ?? []) {
+    if (!out.some((x) => same(x, alt))) out.push(alt);
+  }
+  return out;
+}
+
+function swapPrimary(ex: AnnLike, chosen: string): boolean {
+  if (!ex.altTokens) return false;
+  const rest = ex.altTokens.filter((x) => !same(x, chosen));
+  ex.altTokens = ex.token && !same(ex.token, chosen) ? [ex.token, ...rest].slice(0, MAX_ALT) : rest;
+  ex.token = chosen;
+  return true;
+}
+
+/**
+ * 0.8.3 (C-036): prefer a candidate token that has a real Transfer log into the one-time address over a primary token
+ * without one (even if the primary token's balanceOf lies and returns non-zero). Falls back to balanceOf > 0 when no
+ * Transfer-log probe is available or neither has a distinguishing log.
+ */
+export async function promoteFundedToken(
+  ex: AnnLike,
+  balanceOf: (token: string) => Promise<bigint | null>,
+  hasTransferLog?: (token: string) => Promise<boolean | null>,
+): Promise<boolean> {
   if (!ex.altTokens || ex.altTokens.length === 0) return false;
+  if (hasTransferLog) {
+    const primaryHasLog = ex.token ? await hasTransferLog(ex.token) : false;
+    if (primaryHasLog === false) {
+      for (const alt of ex.altTokens) {
+        const altHasLog = await hasTransferLog(alt);
+        if (altHasLog === true) {
+          const b = await balanceOf(alt);
+          if (b === null || b > 0n) return swapPrimary(ex, alt);
+        }
+      }
+    }
+  }
   const primary = ex.token ? await balanceOf(ex.token) : 0n;
   if (primary !== null && primary > 0n) return false;
   if (primary === null) return false; // could not read: keep what is shown
   for (const alt of ex.altTokens) {
     const b = await balanceOf(alt);
-    if (b !== null && b > 0n) {
-      const rest = ex.altTokens.filter((x) => !same(x, alt));
-      ex.altTokens = ex.token ? [ex.token, ...rest].slice(0, MAX_ALT) : rest;
-      ex.token = alt;
-      return true;
-    }
+    if (b !== null && b > 0n) return swapPrimary(ex, alt);
   }
   return false;
 }
