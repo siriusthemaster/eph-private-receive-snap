@@ -108,9 +108,9 @@ async function fourChains(extra: Partial<Record<string, Partial<ChainSim>>> = {}
   const w = mockWallet(snap);
   const meta = await setupAndUnlock(snap);
   const eth = announce(meta, ETH_HEAD - 100);
-  const rh = announce(meta, 16_159_684 + 50_000_000);
-  const arb = announce(meta, ARB_HEAD - 1_000_000);
-  const base = announce(meta, BASE_HEAD - 200_000);
+  const rh = announce(meta, 16_159_000 + 50_000);
+  const arb = announce(meta, ARB_HEAD - 14 * 345_600 + 50_000);
+  const base = announce(meta, BASE_HEAD - 14 * 43_200 + 50_000);
   const sims: Record<string, ChainSim> = {
     '0x1': { head: ETH_HEAD, baseFee: 10n ** 10n, logs: [eth.log], balances: { [eth.s.stealthAddress.toLowerCase()]: 10n ** 15n }, ...extra['0x1'] },
     '0x1237': { head: RH_HEAD, baseFee: 20_000_000n, logs: [rh.log], balances: { [rh.s.stealthAddress.toLowerCase()]: 2n * 10n ** 15n }, estimate: 21_438n, ...extra['0x1237'] },
@@ -210,17 +210,19 @@ describe('per-chain scan', () => {
   });
 
   it('RPC refuses big getLogs ranges: page size halves until it fits, nothing is skipped', async () => {
-    const { home, calls, base } = await fourChains({ '0x2105': { maxRange: 10_000 } });
+    const { home, calls, base } = await fourChains({ '0x2105': { maxRange: 5_000 } });
     const ui = home.getInterface();
     await ui.selectInDropdown('scanChain', 'base');
     await ui.clickElement('scan-one');
     let t = text(home.getInterface().content);
-    for (let i = 0; i < 6 && t.includes('more blocks left'); i++) {
+    for (let i = 0; i < 12 && t.includes('more blocks left'); i++) {
       await home.getInterface().clickElement('scan-one');
       t = text(home.getInterface().content);
     }
     expect(t).toContain(base.s.stealthAddress.toLowerCase().slice(2, 10));
-    const ok = calls.filter((x) => x.method === 'eth_getLogs' && x.chain === '0x2105' && String(x.params[0].topics?.[1]).endsWith('1')).map((x) => [parseInt(x.params[0].fromBlock, 16), parseInt(x.params[0].toBlock, 16)] as const).filter(([f, to]) => to - f + 1 <= 10_000);
+    const allBase = calls.filter((x) => x.method === 'eth_getLogs' && x.chain === '0x2105' && String(x.params[0].topics?.[1]).endsWith('1')).map((x) => [parseInt(x.params[0].fromBlock, 16), parseInt(x.params[0].toBlock, 16)] as const);
+    expect(allBase.every(([f, to]) => to - f + 1 <= 9_999)).toBe(true);
+    const ok = allBase.filter(([f, to]) => to - f + 1 <= 5_000);
     // contiguous coverage from the start block to the head
     expect(ok[0]?.[0]).toBe(BASE_HEAD - 14 * 43_200);
     for (let i = 1; i < ok.length; i++) expect(ok[i]?.[0]).toBe((ok[i - 1]?.[1] as number) + 1);
@@ -237,7 +239,7 @@ describe('per-chain scan', () => {
     calls.length = 0;
     await home.getInterface().clickElement('scan-one');
     const froms = calls.filter((x) => x.method === 'eth_getLogs' && x.chain === '0x1237').map((x) => parseInt(x.params[0].fromBlock, 16));
-    expect(froms[0]).toBe(16_159_000 + 10_000_000);
+    expect(froms[0]).toBe(16_159_000 + 9_999);
   });
 
   it('migrates 0.2.x state: old payments are Ethereum, the old cursor is reused for Ethereum only (one unlock moves it to 0.5 keys)', async () => {
@@ -274,7 +276,7 @@ describe('per-chain scan', () => {
     mockWallet(snap);
     const meta = await setupAndUnlock(snap);
     const a1 = announce(meta, ETH_HEAD - 5, { eph });
-    const a2 = announce(meta, ARB_HEAD - 5, { eph });
+    const a2 = announce(meta, ARB_HEAD - 14 * 345_600 + 50_000, { eph });
     const addr = a1.s.stealthAddress.toLowerCase();
     expect(a2.s.stealthAddress.toLowerCase()).toBe(addr);
     const { sent } = mockChains(snap, {
@@ -356,7 +358,7 @@ describe('chain-aware withdraw', () => {
     const snap = await installSnap();
     mockWallet(snap);
     const meta = await setupAndUnlock(snap);
-    const a = announce(meta, BASE_HEAD - 10, { token: BASE_USDC, units: 25_000_000n });
+    const a = announce(meta, BASE_HEAD - 14 * 43_200 + 50_000, { token: BASE_USDC, units: 25_000_000n });
     const sims: Record<string, ChainSim> = {
       '0x1': { head: ETH_HEAD, baseFee: 1n, logs: [], balances: {} },
       '0x1237': { head: RH_HEAD, baseFee: 1n, logs: [], balances: {} },
@@ -442,5 +444,30 @@ describe('security properties hold across chains', () => {
     const m = JSON.parse(readFileSync(resolve(__dirname, '..', 'snap.manifest.json'), 'utf8'));
     expect(Object.keys(m.initialPermissions).sort()).toEqual(['endowment:ethereum-provider', 'endowment:lifecycle-hooks', 'endowment:page-home', 'snap_dialog', 'snap_manageState']);
     expect(m.initialPermissions['endowment:lifecycle-hooks']).toEqual({ maxRequestTime: 180000 });
+  });
+});
+
+describe('eth_getLogs 9,999-block inclusive cap', () => {
+  it('chunks >20,000-block scans on Base to <= 9,999 blocks inclusive with zero gaps/overlaps and exact final toBlock', async () => {
+    const { home, calls } = await fourChains({ '0x2105': { head: BASE_HEAD, maxRange: 9_999 } });
+    const ui = home.getInterface();
+    await ui.selectInDropdown('scanChain', 'base');
+    await ui.clickElement('scan-one');
+    let t = text(home.getInterface().content);
+    for (let i = 0; i < 6 && t.includes('more blocks left'); i++) {
+      await home.getInterface().clickElement('scan-one');
+      t = text(home.getInterface().content);
+    }
+    const ranges = calls
+      .filter((x) => x.method === 'eth_getLogs' && x.chain === '0x2105' && String(x.params[0].topics?.[1]).endsWith('1'))
+      .map((x) => [parseInt(x.params[0].fromBlock, 16), parseInt(x.params[0].toBlock, 16)] as const);
+    expect(ranges.length).toBeGreaterThan(2);
+    expect(ranges[0]?.[0]).toBe(BASE_HEAD - 14 * 43_200);
+    for (let i = 0; i < ranges.length; i++) {
+      const [lo, hi] = ranges[i]!;
+      expect(hi - lo + 1).toBeLessThanOrEqual(9_999);
+      if (i > 0) expect(lo).toBe(ranges[i - 1]![1] + 1);
+    }
+    expect(ranges[ranges.length - 1]?.[1]).toBe(BASE_HEAD);
   });
 });

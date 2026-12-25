@@ -113,6 +113,7 @@ describe('scheme 3 withdraw from the home page', () => {
     const env = await unlocked([mine.log, theirs.log], { [mine.p.stealthAddress.toLowerCase()]: 10n ** 15n });
     const home = await env.snap.onHomePage();
     await home.getInterface().clickElement('pq-scan');
+    await home.getInterface().clickElement('pq-scan');
     return { ...env, home, mine, theirs };
   }
 
