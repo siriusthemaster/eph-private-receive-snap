@@ -106,6 +106,7 @@ export function decodeAnnouncementLog(log: { topics: string[]; data: string; blo
   if (!log?.topics || log.topics.length < 4) return null;
   if (String(log.topics[0]).toLowerCase() !== ANNOUNCEMENT_TOPIC) return null;
   const d = strip0x(log.data);
+  if (d.length % 2 !== 0 || !/^[0-9a-fA-F]*$/u.test(d)) return null;
   const word = (i: number) => d.slice(i * 64, i * 64 + 64);
   const readBytes = (offsetBytes: number) => {
     const at = offsetBytes * 2;
@@ -137,6 +138,7 @@ export function decodeAnnouncementLog(log: { topics: string[]; data: string; blo
 export function encodeAnnouncementData(ephemeralPublicKey: string, metadata: string) {
   const enc = (hex: string) => {
     const h = strip0x(hex);
+    if (h.length % 2 !== 0 || !/^[0-9a-fA-F]*$/u.test(h)) throw new Error('invalid hex');
     const len = (h.length / 2).toString(16).padStart(64, '0');
     return len + h.padEnd(Math.ceil(h.length / 64) * 64, '0');
   };

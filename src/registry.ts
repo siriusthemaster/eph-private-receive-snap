@@ -60,7 +60,7 @@ export const metaOfCall = (registrant: string, schemeId: number) => ({ to: REGIS
 export function decodeBytesReturn(ret: string): string {
   const h = strip0x(ret ?? '');
   if (h.length === 0) return '0x';
-  if (h.length < 128 || !/^[0-9a-fA-F]*$/u.test(h)) throw new Error('Malformed registry answer.');
+  if (h.length < 128 || h.length % 2 !== 0 || !/^[0-9a-fA-F]*$/u.test(h)) throw new Error('Malformed registry answer.');
   const off = parseInt(h.slice(0, 64), 16) * 2;
   const len = parseInt(h.slice(off, off + 64), 16);
   if (!Number.isSafeInteger(off) || !Number.isSafeInteger(len) || off + 64 + len * 2 > h.length) throw new Error('Malformed registry answer.');

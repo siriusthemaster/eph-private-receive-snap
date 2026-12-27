@@ -32,9 +32,9 @@ function hasPush4(code: string, sel: string): boolean {
 /** Classifies a token's permit verification from its runtime code (or its implementation's, for a proxy). */
 export function permitPath(tokenCode: string | null | undefined, implementationCode?: string | null): PermitPath {
   const own = String(tokenCode ?? '').toLowerCase();
-  if (!/^0x[0-9a-f]*$/u.test(own) || own.length <= 2 || own.startsWith('0xef01')) return 'unknown';
+  if (!/^0x[0-9a-f]*$/u.test(own) || own.length <= 2 || own.length % 2 !== 0 || own.startsWith('0xef01')) return 'unknown';
   const implRaw = String(implementationCode ?? '').toLowerCase();
-  const impl = /^0x[0-9a-f]{2,}$/u.test(implRaw) && !implRaw.startsWith('0xef01') ? implRaw : null;
+  const impl = /^0x[0-9a-f]{2,}$/u.test(implRaw) && implRaw.length % 2 === 0 && !implRaw.startsWith('0xef01') ? implRaw : null;
   const hasAny = (sel: string) => hasPush4(own, sel) || (impl !== null && hasPush4(impl, sel));
   const permit = hasAny(SEL_PERMIT_2612) || hasAny(SEL_PERMIT_DAI) || hasAny(SEL_PERMIT_BYTES);
   if (!permit) return implementationCode === undefined && own.length < 2 + 2 * 200 ? 'unknown' : 'no-permit';
