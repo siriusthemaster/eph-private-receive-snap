@@ -2,6 +2,8 @@
  * Regression tests (26 Dec 2026): odd-length hex, BigInt strings without 0x, failure propagation in
  * the batched account-facts reads, and await on the Lock button. Offline.
  */
+import { permitPath } from './permitcheck';
+import { decodeBytesReturn } from './registry';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -11,7 +13,7 @@ import { installSnap } from '@metamask/snaps-jest';
 import { readPqAccountFacts } from './accountfacts';
 import { RpcNullResponseError, requireBlockNumber, requireHexCode, requireHexQuantity } from './rpcguard';
 import { keysFromStored } from './sigkeys';
-import { parseMetaAddress } from './stealth';
+import { ANNOUNCEMENT_TOPIC, decodeAnnouncementLog, encodeAnnouncementData, parseMetaAddress } from './stealth';
 import { mockWallet, setupAndUnlock } from './testkit';
 import { decodeSignedTx1559, signTx1559 } from './tx';
 
@@ -125,5 +127,81 @@ describe('Lock is awaited before the locked screen is shown', () => {
     const t = text(again.getInterface().content);
     expect(t).toContain('unlock');
     expect(t).not.toContain('"name":"scan"');
+  });
+});
+
+describe('hex decoding edge cases through transaction calldata', () => {
+  const base = { chainId: 1n, nonce: 0n, maxPriorityFeePerGas: 1n, maxFeePerGas: 2n, gasLimit: 21000n, to: '0x' + '33'.repeat(20), value: 5n, data: '0x' };
+  const decodeData = (data: string) => decodeSignedTx1559(signTx1559({ ...base, data }, PRIV)).tx.data;
+
+  it.each(['0x', ''])('decodes empty calldata %j as zero bytes', (data) => {
+    expect(decodeData(data).replace(/^0x/u, '')).toBe('');
+  });
+
+  it.each(['0xabc', 'abc'])('rejects odd-length calldata %j instead of dropping a nibble', (data) => {
+    expect(() => signTx1559({ ...base, data }, PRIV)).toThrow(/hex/i);
+  });
+
+  it.each(['0xABCDEF', '0xAbCdEF', 'ABCDEF', 'AbCdEF'])('decodes uppercase and mixed-case calldata %j', (data) => {
+    expect(decodeData(data).replace(/^0x/u, '')).toBe('abcdef');
+  });
+
+  it.each(['0x12zz', '12zz', '0x12 34', '12 34', '0x1234\n'])('rejects non-hex characters in calldata %j', (data) => {
+    expect(() => signTx1559({ ...base, data }, PRIV)).toThrow(/hex/i);
+  });
+
+  it('requireHexCode accepts empty and uppercase code and rejects non-hex characters', () => {
+    expect(requireHexCode('0x')).toBe('0x');
+    expect(requireHexCode('0xAbCdEF')).toBe('0xabcdef');
+    for (const bad of ['0xabc', 'abc', '0x12zz', '0x12 34']) {
+      expect(() => requireHexCode(bad)).toThrow(RpcNullResponseError);
+    }
+  });
+
+  it('keysFromStored accepts uppercase keys and rejects non-hex characters', () => {
+    const upper = 'AB'.repeat(32);
+    expect(keysFromStored('0x' + upper, upper)).toEqual(keysFromStored('0x' + upper.toLowerCase(), upper.toLowerCase()));
+    for (const bad of ['0x', '0xabc', 'abc', '0x' + '11'.repeat(30) + '12zz', '0x' + '11'.repeat(30) + '12 34']) {
+      expect(() => keysFromStored(bad, KEY_HEX)).toThrow();
+      expect(() => keysFromStored(KEY_HEX, bad)).toThrow();
+    }
+  });
+});
+
+describe('ABI hex helpers validate every character and require whole bytes', () => {
+  const word = (n: number) => n.toString(16).padStart(64, '0');
+  const log = (data: string) => ({
+    topics: [ANNOUNCEMENT_TOPIC, '0x' + word(1), '0x' + word(1), '0x' + word(1)],
+    data,
+    blockNumber: '0x1',
+    transactionHash: '0x' + word(2),
+  });
+  const epk = '0x02' + '11'.repeat(32);
+
+  it('encodes and decodes empty, uppercase and mixed-case hex', () => {
+    expect(encodeAnnouncementData(epk, '0x').endsWith(word(0))).toBe(true);
+    const data = encodeAnnouncementData(epk, '0xAbCdEF');
+    expect(decodeAnnouncementLog(log(data))?.metadata).toBe('0xAbCdEF');
+    expect(decodeBytesReturn('0x')).toBe('0x');
+    expect(decodeBytesReturn('0x' + word(32) + word(3) + 'AbCdEF'.padEnd(64, '0'))).toBe('0xabcdef');
+  });
+
+  it.each(['0xabc', 'abc', '0x12zz', '12zz', '0x12 34', '12 34'])('rejects malformed ABI input %j', (bad) => {
+    expect(() => encodeAnnouncementData(epk, bad)).toThrow(/invalid hex/);
+    expect(() => encodeAnnouncementData(bad, '0x01')).toThrow(/invalid hex/);
+    expect(decodeAnnouncementLog(log(bad))).toBeNull();
+    expect(() => decodeBytesReturn(bad)).toThrow(/Malformed registry answer/);
+    expect(permitPath(bad)).toBe('unknown');
+  });
+
+  it.each(['a', 'zz', '  '])('rejects an otherwise valid ABI payload with trailing %j', (suffix) => {
+    const data = encodeAnnouncementData(epk, '0xAbCdEF');
+    expect(decodeAnnouncementLog(log(data + suffix))).toBeNull();
+    expect(() => decodeBytesReturn('0x' + word(32) + word(3) + 'AbCdEF'.padEnd(64, '0') + suffix)).toThrow(/Malformed registry answer/);
+  });
+
+  it('rejects non-hex characters inside an announcement payload', () => {
+    const data = encodeAnnouncementData(epk, '0xAbCdEF');
+    expect(decodeAnnouncementLog(log(data.replace('AbCdEF', '12zz')))).toBeNull();
   });
 });

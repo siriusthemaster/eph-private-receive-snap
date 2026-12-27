@@ -16,7 +16,7 @@ const legacyKeys = (pin = TEST_PIN, priv = TEST_PRIV) => keysFromSignatureAndPin
 
 function logFor(meta: string, block: number) {
   const s = generateStealthAddress(meta);
-  const md = `0x${s.viewTag.toString(16).padStart(2, '0')}eeeeeeee${'ee'.repeat(20)}${'0'.repeat(48)}38d7ea4c68000`;
+  const md = `0x${s.viewTag.toString(16).padStart(2, '0')}eeeeeeee${'ee'.repeat(20)}${'0'.repeat(51)}38d7ea4c68000`;
   return {
     s,
     log: {
